@@ -1,6 +1,9 @@
 project:
   type: website
   output-dir: docs
+  resources:
+    - "presentations/*/**"
+    - "!presentations/*/README.md"
 
 website:
   description: "A blog built with Quarto"
@@ -9,6 +12,11 @@ website:
   open-graph: true
   twitter-card: true
   navbar:
+    left:
+      - text: "Blog"
+        href: index.qmd
+      - text: "Presentations"
+        href: presentations/index.qmd
     right:
       - about.qmd
       - icon: github

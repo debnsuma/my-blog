@@ -40,5 +40,8 @@
   },
   "posts/lora-serverless-fine-tuning/index.qmd": {
     "index.html": "f2e5162b"
+  },
+  "presentations/index.qmd": {
+    "index.html": "d779be97"
   }
 }

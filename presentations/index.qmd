@@ -1,0 +1,25 @@
+---
+title: "Presentations"
+listing:
+  id: decks
+  contents: presentations.yml
+  type: grid
+  grid-columns: 2
+  sort: "date desc"
+  fields: [image, date, title, description]
+  date-format: "MMMM YYYY"
+  sort-ui: false
+  filter-ui: false
+---
+
+Slides from my talks. Each deck opens in the browser. Use the arrow keys, the space bar or a click to move through it.
+
+::: {#decks}
+:::
+
+```{=html}
+<style>
+/* show each first slide whole, at its own 16:9 shape */
+#listing-decks img.thumbnail-image { width: 100%; height: auto !important; aspect-ratio: 16 / 9; object-fit: cover; }
+</style>
+```

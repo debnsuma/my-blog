@@ -1,0 +1,15 @@
+# One entry per presentation. The newest date is listed first.
+#   path:  the folder of the deck, ending in index.html
+#   image: a 960 x 540 picture of the first slide
+
+- title: "Post-Training At Scale: Engineering The RL Loop For LLMs"
+  path: post-training-at-scale/index.html
+  image: post-training-at-scale/thumbnail.png
+  date: 2026-11-30
+  description: "AI Dev. How reinforcement learning post-trains a reasoning LLM: rollouts, rewards and GRPO, then running the loop as a managed service. 30 slides."
+
+- title: "Physical AI Workload: A Typical VLA Fine-Tuning Pipeline"
+  path: physical-ai-training/index.html
+  image: physical-ai-training/thumbnail.png
+  date: 2026-10-28
+  description: "The AI infrastructure stack, what a vision-language-action model is, and what fine-tuning one asks of compute, storage and Kubernetes. 22 slides."

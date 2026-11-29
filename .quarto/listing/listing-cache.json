@@ -4,6 +4,9 @@
       "posts/lora-serverless-fine-tuning/index.qmd",
       "posts/fsdp-ray-train/index.qmd",
       "posts/distributed-training-from-scratch/index.qmd"
+    ],
+    "presentations/index.qmd": [
+      "presentations.yml"
     ]
   }
 }

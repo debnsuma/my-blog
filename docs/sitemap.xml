@@ -1,23 +1,27 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://debnsuma.github.io/my-blog/about.html</loc>
-    <lastmod>2026-07-31T23:45:24.035Z</lastmod>
+    <loc>https://debnsuma.github.io/my-blog/presentations/index.html</loc>
+    <lastmod>2026-11-29T01:57:45.023Z</lastmod>
   </url>
   <url>
-    <loc>https://debnsuma.github.io/my-blog/posts/distributed-training-from-scratch/index.html</loc>
-    <lastmod>2026-07-29T19:24:20.940Z</lastmod>
-  </url>
-  <url>
-    <loc>https://debnsuma.github.io/my-blog/posts/fsdp-ray-train/index.html</loc>
-    <lastmod>2026-07-29T19:28:21.500Z</lastmod>
+    <loc>https://debnsuma.github.io/my-blog/index.html</loc>
+    <lastmod>2026-08-25T02:50:14.365Z</lastmod>
   </url>
   <url>
     <loc>https://debnsuma.github.io/my-blog/posts/lora-serverless-fine-tuning/index.html</loc>
     <lastmod>2026-08-01T03:23:41.413Z</lastmod>
   </url>
   <url>
-    <loc>https://debnsuma.github.io/my-blog/index.html</loc>
-    <lastmod>2026-07-29T20:36:19.202Z</lastmod>
+    <loc>https://debnsuma.github.io/my-blog/posts/fsdp-ray-train/index.html</loc>
+    <lastmod>2026-07-29T19:28:21.500Z</lastmod>
+  </url>
+  <url>
+    <loc>https://debnsuma.github.io/my-blog/posts/distributed-training-from-scratch/index.html</loc>
+    <lastmod>2026-07-29T19:24:20.940Z</lastmod>
+  </url>
+  <url>
+    <loc>https://debnsuma.github.io/my-blog/about.html</loc>
+    <lastmod>2026-07-31T23:45:24.035Z</lastmod>
   </url>
 </urlset>

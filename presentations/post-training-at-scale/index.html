@@ -1,0 +1,1684 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Post-Training At Scale: Engineering The RL Loop For LLMs</title>
+<meta name="description" content="Slides: how reinforcement learning post-trains a reasoning LLM. Rollouts, rewards, GRPO, and running the loop as a managed service.">
+<meta name="author" content="Suman Debnath">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Post-Training At Scale: Engineering The RL Loop For LLMs">
+<meta property="og:description" content="Slides: how reinforcement learning post-trains a reasoning LLM. Rollouts, rewards, GRPO, and running the loop as a managed service.">
+<meta property="og:url" content="https://debnsuma.github.io/my-blog/presentations/post-training-at-scale/">
+<meta property="og:image" content="https://debnsuma.github.io/my-blog/presentations/post-training-at-scale/thumbnail.png">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+@font-face{font-family:'DM';src:url('fonts/ABCDiatypeMono-Regular.woff2') format('woff2');font-weight:400;font-display:block}
+@font-face{font-family:'DM';src:url('fonts/ABCDiatypeMono-Bold.woff2') format('woff2');font-weight:700;font-display:block}
+@font-face{font-family:'SI';src:url('fonts/SuisseIntl-Regular.otf') format('opentype');font-weight:400;font-display:block}
+@font-face{font-family:'SI';src:url('fonts/SuisseIntl-Medium.otf') format('opentype');font-weight:500;font-display:block}
+@font-face{font-family:'SI';src:url('fonts/SuisseIntl-Bold.otf') format('opentype');font-weight:700;font-display:block}
+
+/* Palette: the Crusoe Managed RL booth demo, as shipped.
+   Panels stay neutral. Colour lives in the header band and means one thing:
+   gold is your side, slate is Crusoe. Yellow marks the thing to look at. */
+:root{
+  --bg:#0F1011; --panel:#1B1D1E; --ground:#232628; --line:#34373A; --ink:#FFFFFF; --muted:#D2D4D6; --dim:#8F9499;
+  --cloud:#1C272C; --cloud-line:#3C5560; --slate:#7799B6; --gold:#CD881A; --gold-line:#6E4F1C;
+  --green:#538D4E; --tile:#3A3A3C; --accent:#CEEB13; --hl:#3E4A00;
+  --pyk:#C792EA; --pyf:#82AAFF; --pyn:#F78C6C; --pys:#C3E88D; --pyc:#8A8A8A;
+  --mono:'DM',ui-monospace,Menlo,Consolas,monospace;
+  --sans:'SI',-apple-system,'Helvetica Neue',Arial,sans-serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);overflow:hidden}
+body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased}
+#stage{position:absolute;top:50%;left:50%;width:1280px;height:720px;transform-origin:center center}
+.slide{position:absolute;inset:0;padding:40px 64px 36px;display:none;flex-direction:column}
+.slide.active{display:flex}
+
+h1{font-family:var(--mono);font-size:70px;font-weight:700;line-height:1;white-space:nowrap;text-align:center}
+h2.t{font-family:var(--mono);font-size:36px;font-weight:700;line-height:1.1;text-align:center}
+.bd{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.say{font-size:23px;font-weight:500;line-height:1.3;text-align:center;white-space:nowrap;margin-top:22px}
+.say b{color:var(--accent);font-weight:500}
+.mono{font-family:var(--mono)}
+.row{display:flex} .col{display:flex;flex-direction:column} .ac{align-items:center}
+
+/* canvases: absolutely placed blocks with an svg wire layer over them */
+.cv{position:relative;width:1152px}
+.cv .pn,.cv .card,.cv .abs{position:absolute}
+.wires{position:absolute;left:0;top:0;width:100%;height:100%;overflow:visible;pointer-events:none}
+.w{fill:none;stroke:#fff;stroke-width:2.5;marker-end:url(#mw)}
+.w.nm{marker-end:none}
+.w.back{stroke:var(--slate);stroke-dasharray:8 8;marker-end:url(#ms)}
+.w.acc{stroke:var(--accent);marker-end:url(#ma)}
+.w.flow{stroke-dasharray:10 8;animation:flow 1.2s linear infinite}
+.w.on{stroke:var(--accent);stroke-width:4;stroke-dasharray:12 8;animation:flow .7s linear infinite;marker-end:url(#ma)}
+@keyframes flow{to{stroke-dashoffset:-40}}
+.frame{fill:none;stroke:var(--line);stroke-width:1.5;stroke-dasharray:7 6}
+.flab{position:absolute;font-family:var(--mono);font-size:12.5px;font-weight:700;letter-spacing:.16em;
+      text-transform:uppercase;color:var(--slate);white-space:nowrap}
+.flab.g{color:var(--gold)}
+
+/* neutral panel */
+.pn{background:var(--panel);border:1.5px solid var(--line);border-radius:12px;padding:14px 16px}
+.pn.rl{border-color:var(--accent);box-shadow:0 0 0 1.5px var(--accent)}
+.pt{font-family:var(--mono);font-size:20px;font-weight:700;display:flex;align-items:center;gap:10px;white-space:nowrap}
+.pd{font-size:15px;line-height:1.4;color:var(--muted);margin-top:8px}
+.sub{flex:1;background:var(--ground);border:1.5px solid var(--line);border-radius:8px;padding:10px 12px;
+     font-family:var(--mono);font-size:14.5px;text-align:center}
+.nb{width:28px;height:28px;flex:0 0 28px;border-radius:50%;background:#fff;color:#1B1D1E;font-family:var(--mono);
+    font-size:15px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+
+/* banded card: the band says who owns it */
+.card{border:1.5px solid var(--line);background:var(--panel);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.card.cloud{background:var(--cloud);border-color:var(--cloud-line)}
+.card.local{border-color:var(--gold-line)}
+.band{font-family:var(--mono);font-size:12.5px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;
+      padding:7px 14px;color:#0B0C0D;background:#A3A3A3;display:flex;justify-content:space-between;align-items:center;min-height:30px}
+.card.cloud .band{background:var(--slate)} .card.local .band{background:var(--gold)}
+.burst{width:20px;height:20px;background:url('img/crusoe-burst-white.png') center/contain no-repeat}
+.cbody{padding:12px 14px;flex:1;display:flex;flex-direction:column;min-height:0}
+.ct{font-family:var(--mono);font-size:20px;font-weight:700;display:flex;align-items:center;gap:10px;white-space:nowrap}
+.cd{font-size:14.5px;line-height:1.4;color:var(--muted);margin-top:6px}
+.cap{font-family:var(--mono);font-size:12.5px;font-weight:700;color:var(--accent);margin-top:auto;padding-top:8px;white-space:nowrap}
+
+/* tokens and tiles */
+.tk{font-family:var(--mono);font-size:18px;font-weight:700;padding:13px 14px;border:1.5px solid var(--line);
+    background:var(--panel);border-radius:6px;white-space:nowrap;display:inline-flex;justify-content:center;align-items:center}
+.tk.g{background:var(--green);border-color:var(--green)}
+.tk.s{background:var(--slate);border-color:var(--slate);color:#0B0C0D}
+.tk.slot{border-style:dashed;background:none}
+.tile{font-family:var(--mono);font-size:15px;font-weight:700;text-align:center;padding:7px 0;border-radius:5px;color:#fff}
+.tile.ok{background:var(--green)} .tile.no{background:var(--tile)}
+
+/* code, coloured the way an editor would */
+pre.code{font-family:var(--mono);font-size:15px;line-height:1.75;background:var(--bg);border:1.5px solid var(--line);
+         border-radius:10px;padding:10px 0;white-space:pre;color:#fff}
+.l{display:block;padding:0 14px;white-space:pre}
+.l.on{background:var(--hl)}
+.kw{color:var(--pyk);font-weight:700} .fn{color:var(--pyf)} .nu{color:var(--pyn)} .st{color:var(--pys)} .cm{color:var(--pyc)}
+
+/* builds */
+[data-step]{opacity:0;transition:opacity .3s ease}
+[data-step].in{opacity:1}
+.dimmed{opacity:.25;transition:opacity .3s}
+[data-step].in.dimmed{opacity:.25}
+[data-hl]{transition:opacity .25s,color .25s}
+.focusing [data-hl]:not(.hl){opacity:.22}
+.focusing .lgr [data-hl]:not(.hl){opacity:.3}
+
+/* play and pause for the looping pictures */
+.ctl{position:absolute;right:64px;top:40px;display:flex;gap:8px;z-index:5}
+.ctl button{font-family:var(--mono);font-size:12.5px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+            background:none;border:1.5px solid var(--accent);color:var(--accent);border-radius:999px;padding:8px 16px;cursor:pointer}
+.key{display:flex;gap:12px;justify-content:center;margin-top:10px}
+.key span{font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+          color:#0B0C0D;padding:5px 14px;border-radius:999px}
+.key .kl{background:var(--gold)} .key .kc{background:var(--slate)}
+
+/* slide 3 */
+.stack{position:relative;width:168px;height:120px}
+.stack div{position:absolute;width:150px;height:74px;background:var(--panel);border:1.5px solid var(--line);border-radius:8px}
+.stack div:nth-child(1){left:16px;top:0} .stack div:nth-child(2){left:8px;top:8px}
+.stack div.top{left:0;top:16px;display:flex;flex-direction:column;justify-content:center;gap:4px;padding:0 12px;
+               font-family:var(--mono);font-size:14px;font-weight:700}
+.stack small{position:absolute;left:0;top:100px;width:160px;font-family:var(--mono);font-size:12px;font-weight:700;
+             letter-spacing:.14em;text-transform:uppercase;color:var(--slate);text-align:center}
+.grp{display:flex;flex-direction:column;gap:12px}
+.br{border-top:2.5px solid #A3A3A3;padding-top:8px;text-align:center;font-family:var(--mono);font-size:12.5px;
+    font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#A3A3A3}
+.br small{display:block;font-family:var(--sans);font-size:14.5px;font-weight:400;letter-spacing:0;text-transform:none;
+          color:var(--muted);margin-top:4px}
+.br.g{border-color:var(--green);color:#7FC07A}
+
+/* slide 4 */
+.itc{width:372px;display:flex;flex-direction:column;padding:18px}
+.bx{background:var(--bg);border:1.5px solid var(--line);border-radius:8px;padding:10px 12px;font-family:var(--mono);
+    font-size:15px;line-height:1.55;margin-top:12px}
+.bx b{color:var(--accent);font-weight:700}
+.bx.bad{border-color:var(--gold-line);color:#E6A441}
+.dn{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:10px;font-family:var(--mono);font-size:12px;
+    font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--slate)}
+.res{display:flex;justify-content:center;margin-top:12px}
+.res .tile{width:64px;font-size:18px;padding:8px 0}
+.five{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;margin-top:12px}
+.ft{margin-top:auto;padding-top:14px;font-family:var(--mono);font-size:13px;font-weight:700;color:var(--accent);text-align:center}
+
+/* slides 6 and 7 */
+.lbl{position:absolute;width:236px}
+.lbl b{display:block;font-family:var(--mono);font-size:12.5px;font-weight:700;letter-spacing:.16em;color:var(--slate)}
+.lbl span{display:block;font-size:19px;font-weight:500;line-height:1.25;margin-top:4px;white-space:nowrap}
+.lbl.r{text-align:right}
+.lbl.y b{color:var(--accent)}
+
+/* slide 8 */
+.dist{position:absolute;width:300px;background:var(--panel);border:1.5px solid var(--line);border-radius:10px;padding:10px 14px}
+.dr{display:flex;align-items:center;gap:10px;height:25px;font-family:var(--mono);font-size:14px;font-weight:700}
+.dr span{width:20px;text-align:center}
+.dr i{display:block;height:12px;background:var(--slate);border-radius:2px}
+.dr em{font-style:normal;font-weight:400;margin-left:auto;color:var(--muted)}
+.dr.pick{color:var(--accent)} .dr.pick i{background:var(--accent)} .dr.pick em{color:var(--accent)}
+.pillr{position:absolute;background:var(--accent);color:#0B0C0D;border-radius:10px;font-family:var(--mono);font-size:19px;
+       font-weight:700;display:flex;align-items:center;justify-content:center}
+.capline{position:absolute;left:0;width:100%;text-align:center;font-size:23px;font-weight:500;white-space:nowrap}
+.capline b{color:var(--accent);font-weight:500}
+
+/* slide 9 */
+.steps{display:flex;flex-direction:column;margin-top:4px}
+.stp{background:var(--bg);border:1.5px solid var(--line);border-radius:8px;padding:11px 14px;font-size:16px}
+.stpa{align-self:center;height:22px}
+
+/* dividers */
+.divd h1{font-size:84px}
+.tsub{font:400 31px var(--mono);color:var(--muted);text-align:center;white-space:nowrap;margin-top:22px}
+
+/* the index along the bottom: every slide's number, click one to jump. The current slide is the
+   yellow chip, and the thin line under it fills as that slide's builds are clicked through. */
+#nav{position:absolute;left:0;right:0;bottom:4px;height:26px;display:flex;justify-content:center;align-items:center;z-index:20;pointer-events:none}
+.nvd{pointer-events:auto;cursor:pointer;position:relative;width:23px;height:26px;display:flex;align-items:center;justify-content:center;
+     font:700 10.5px var(--mono);color:#53575C;transition:color .3s}
+.nvd.sp{margin-left:9px}
+.nvd.seen{color:#A3A8AD}
+.nvd i{display:block;font-style:normal;min-width:20px;height:16px;line-height:16px;text-align:center;border-radius:999px;transition:background .3s,color .3s}
+.nvd.here i{background:var(--accent);color:#0B0C0D}
+.nvd:not(.here):hover{color:#fff}
+.nvd b{position:absolute;left:3px;right:3px;bottom:1px;height:2px;border-radius:1px;background:#4E5A08;overflow:hidden;opacity:0;transition:opacity .3s}
+.nvd.here b{opacity:1}
+.nvd u{display:block;height:100%;width:0;background:var(--accent);text-decoration:none;transition:width .35s ease}
+#navtip{position:absolute;bottom:34px;transform:translateX(-50%);background:var(--panel);border:1.5px solid var(--line);border-radius:8px;padding:6px 12px;
+        font:700 11.5px var(--mono);color:#fff;white-space:nowrap;opacity:0;pointer-events:none;transition:opacity .15s;z-index:21}
+#navtip.on{opacity:1}
+#nt{position:fixed;left:0;right:0;bottom:0;max-height:34vh;overflow:auto;background:var(--panel);border-top:2px solid var(--accent);
+    padding:14px 22px;display:none;z-index:40;font-size:15px;line-height:1.5;color:var(--muted)}
+#nt.on{display:block}
+#hp{position:fixed;inset:0;background:var(--bg);z-index:50;display:none;align-items:center;justify-content:center;
+    font-family:var(--mono);font-size:17px;line-height:2.2}
+#hp.on{display:flex} #hp i{color:var(--accent);font-style:normal}
+.nsrc{display:none}
+/* agenda: the same five rows every time, ticked as the talk moves on */
+.ag{display:flex;flex-direction:column;gap:14px;width:820px}
+.agr{display:flex;align-items:center;gap:20px;height:74px;padding:0 24px;border:1.5px solid var(--line);background:var(--panel);
+     border-radius:12px;transition:border-color .35s,box-shadow .35s}
+.agn{position:relative;width:40px;height:40px;flex:0 0 40px;border-radius:50%;background:#fff;color:#1B1D1E;
+     font:700 19px var(--mono);display:flex;align-items:center;justify-content:center;transition:background .35s}
+.agn b{transition:opacity .2s}
+.agn svg{position:absolute;inset:0}
+.agn path{stroke-dasharray:30;stroke-dashoffset:30;transition:stroke-dashoffset .45s ease .15s}
+.agl{font:700 26px var(--mono);transition:color .35s}
+.agr.now{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+.agr.now .agn{background:var(--accent)}
+.agr.done .agn{background:var(--green)} .agr.done .agn b{opacity:0} .agr.done .agn path{stroke-dashoffset:0}
+.agr.done .agl{color:var(--muted)}
+
+/* pipeline: one neon colour per block. Only the block being talked about glows. */
+.u{border-bottom:5px solid var(--accent);padding-bottom:2px}
+.w.sm{stroke-width:2;marker-end:url(#mw2)}
+.w.sm.acc{marker-end:url(#ma2)}
+.ar{flex:0 0 auto}
+.ar path{fill:none;stroke:var(--muted);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.neo{--g:#C9CCCF}
+.neo.c1{--g:#45DDF8} .neo.c2{--g:#3DEBA6} .neo.c3{--g:#7CF5C8} .neo.m1{--g:#FF9F45} .neo.m2{--g:#CEEB13} .neo.m3{--g:#C29BFF}
+.card.neo{border:2px solid var(--g)}
+.card.neo .band{background:var(--g)}
+.card.neo .cd,.pn.neo .pd{color:var(--g)}
+.pn.neo{border-width:2px;transition:border-color .3s}
+.pn.neo .nb{background:var(--g);color:#0B0C0D}
+.pn.neo.cur{border-color:var(--g)}
+.neo.cur{animation:nglow 2.4s ease-in-out infinite}
+@keyframes nglow{0%,100%{box-shadow:0 0 6px -1px var(--g)}50%{box-shadow:0 0 24px 1px var(--g)}}
+.rise[data-step]{transform:translateY(12px);transition:opacity .4s ease,transform .4s ease}
+.rise[data-step].in{transform:none}
+.noise{display:grid;grid-template-columns:repeat(12,1fr);gap:3px;margin-top:12px}
+.noise i{height:10px;border-radius:2px;background:#C9CCCF;opacity:.55}
+.cur .noise i{animation:fizz 1.8s ease-in-out infinite}
+.noise i:nth-child(3n+1){animation-delay:.25s} .noise i:nth-child(4n+2){animation-delay:.7s}
+.noise i:nth-child(5n+3){animation-delay:1.1s} .noise i:nth-child(7n){animation-delay:1.45s}
+@keyframes fizz{0%,100%{opacity:.9}50%{opacity:.15}}
+.ntp{display:flex;align-items:center;gap:6px;margin-top:10px}
+.ntp span{font:700 12.5px var(--mono);border:1.5px solid var(--line);background:var(--bg);border-radius:5px;padding:5px 8px;white-space:nowrap}
+.ntp span.t{background:var(--g);border-color:var(--g);color:#0B0C0D}
+.ntp .tile{width:34px;font-size:12.5px;padding:5px 0}
+.sub2{flex:1;background:var(--ground);border:1.5px solid var(--line);border-radius:8px;padding:8px 11px;transition:border-color .3s,box-shadow .3s}
+.sub2.cur{border-color:var(--g);box-shadow:0 0 0 1px var(--g)}
+.sub2 div{display:flex;align-items:center;justify-content:space-between;white-space:nowrap}
+.sub2 b{font:700 13.5px var(--mono)}
+.sub2 em{font:700 11px var(--mono);font-style:normal;letter-spacing:.08em;background:var(--g);color:#0B0C0D;border-radius:999px;padding:2px 8px}
+.sub2 small{display:block;font-size:12.5px;color:var(--muted);margin-top:4px}
+/* the same prompt, answered by the model at each stage */
+.pcard{position:absolute;background:var(--accent);color:#0B0C0D;border-radius:12px;padding:12px 14px;font:700 16px/1.5 var(--mono)}
+.pcard small{display:block;font:700 11.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#4A5600;margin-bottom:8px}
+.pchip small{font:700 11.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#4A5600;margin-right:12px}
+.pchip{position:absolute;height:36px;padding:0 18px;background:var(--accent);color:#0B0C0D;border-radius:999px;display:flex;align-items:center;font:700 16px var(--mono);white-space:nowrap}
+.out{position:absolute;background:var(--panel);border:2px solid var(--g);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column}
+.out .who{font:700 11.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--g);white-space:nowrap}
+.out .tx{font:15px/1.55 var(--mono);color:#fff;margin-top:8px;white-space:nowrap}
+.out .vd{margin-top:auto;font-size:14px;font-weight:500;color:var(--g);white-space:nowrap}
+
+/* "you are here": a strip under the title that echoes the pipeline slide */
+.crumb{display:flex;gap:8px;justify-content:center;align-items:center;margin-top:20px}
+.crumb span{font:700 11.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;padding:4px 12px;border-radius:999px;
+            border:1.5px solid var(--g);color:var(--g);opacity:.4;white-space:nowrap}
+.crumb span.on{background:var(--g);color:#0B0C0D;opacity:1}
+.crumb span.pill{background:var(--accent);border-color:var(--accent);color:#0B0C0D;opacity:1}
+.line1{font-size:40px;font-weight:500;text-align:center;white-space:nowrap}
+/* small filled example chips, and token rows with a label in front */
+.ex{border-radius:8px;padding:9px 12px;font:700 13.5px/1.45 var(--mono);color:#0B0C0D;margin-top:10px;white-space:nowrap}
+.ex small{display:block;font:700 10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;opacity:.62;margin-bottom:3px}
+.ex.p{background:var(--accent)} .ex.a{background:#3DEBA6}
+.ntp em{font:700 10.5px var(--mono);font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);flex:0 0 88px}
+.ntp span.dim{color:var(--dim)}
+.ntp span.m{background:#45DDF8;border-color:#45DDF8;color:#0B0C0D}
+.ntp span.l{background:#3DEBA6;border-color:#3DEBA6;color:#0B0C0D}
+.ntp span.lo{border-color:#1E8060;color:#3DEBA6}
+.nxt{display:grid;grid-template-columns:auto 64px;gap:8px;align-items:center;justify-content:start;margin-top:14px}
+.nxt .ntp{margin-top:0}
+.nxt em{font:700 10.5px var(--mono);font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);text-align:right}
+.nxt .cell{font:700 12.5px var(--mono);border:1.5px solid var(--line);border-radius:5px;padding:5px 0;text-align:center}
+.nxt .slot{border-style:dashed;color:var(--dim)}
+.nxt .l{background:#3DEBA6;border-color:#3DEBA6;color:#0B0C0D}
+.nxt .m{background:#45DDF8;border-color:#45DDF8;color:#0B0C0D}
+.ex.q{height:98px;flex:0 0 98px}
+.ex mark{background:#0B0C0D;color:var(--accent);padding:1px 7px;border-radius:4px}
+.reply{background:var(--bg);border:1.5px solid var(--line);border-radius:8px;padding:8px 12px;font:13.5px/1.5 var(--mono);margin-top:8px;white-space:nowrap}
+.reply small{display:block;font:700 10.5px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:#3DEBA6;margin-bottom:3px}
+.reply b{color:#3DEBA6}
+.reply .ntp{margin-top:4px}
+.hint{font-size:12.5px;color:var(--muted);margin-top:9px;white-space:nowrap}
+.stepbox{background:var(--bg);border:1.5px solid var(--line);border-radius:6px;padding:8px 10px;font:13.5px/1.55 var(--mono);margin-top:10px}
+.tagg{position:absolute;font:700 11px var(--mono);letter-spacing:.08em;background:#3DEBA6;color:#0B0C0D;border-radius:999px;padding:2px 9px}
+
+/* swapping a word in place: the old one is struck and shrinks, the new one fades in under it */
+.sw{transition:font-size .3s ease,opacity .3s ease}
+.ct.sw.cur{font-size:15px !important;opacity:.5;text-decoration:line-through;text-decoration-thickness:2px}
+.lbl span.sw.cur{font-size:14px;opacity:.5;text-decoration:line-through}
+.fin{animation:fadein .4s ease both}
+@keyframes fadein{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+/* RL section: the agent is blue, the environment is amber, the reward is yellow */
+.neo.agt{--g:#5CB8FF} .neo.en{--g:#FFB534}
+.w.cb{stroke:#5CB8FF;marker-end:url(#mb2)} .w.ce{stroke:#FFB534;marker-end:url(#me2)}
+.lbl.ca b{color:#5CB8FF} .lbl.ce b{color:#FFB534}
+/* the robot in the maze: two tries on a loop, one into the hole, one to the flag */
+.maze .cell{fill:#14161A;stroke:var(--line);stroke-width:1.5}
+.maze .bot{animation:walk 10s linear infinite}
+.maze .minus{animation:minus 10s linear infinite} .maze .plus{animation:plus 10s linear infinite}
+.maze .t1{animation:try1 10s linear infinite} .maze .t2{animation:try2 10s linear infinite}
+.maze text{font-family:var(--mono);font-weight:700}
+@keyframes walk{0%,6%{transform:translate(0,0);opacity:1}13%{transform:translate(84px,0)}20%{transform:translate(168px,0)}
+  27%,36%{transform:translate(168px,-84px);opacity:1}39%{transform:translate(168px,-84px);opacity:0}41%{transform:translate(0,0);opacity:0}
+  45%,50%{transform:translate(0,0);opacity:1}57%{transform:translate(0,-84px)}64%{transform:translate(0,-168px)}71%{transform:translate(84px,-168px)}
+  78%{transform:translate(168px,-168px)}85%,96%{transform:translate(252px,-168px);opacity:1}98%{transform:translate(252px,-168px);opacity:0}100%{transform:translate(0,0);opacity:0}}
+@keyframes minus{0%,26%{opacity:0}28%,37%{opacity:1}40%,100%{opacity:0}}
+@keyframes plus{0%,84%{opacity:0}86%,96%{opacity:1}99%,100%{opacity:0}}
+@keyframes try1{0%,40%{opacity:1}42%,100%{opacity:0}}
+@keyframes try2{0%,42%{opacity:0}45%,98%{opacity:1}100%{opacity:0}}
+/* the model answering: tokens, the checker and the reward pop in, two tries on a loop */
+.tryrow{display:flex;align-items:center;gap:9px;margin-top:32px}
+.tryrow em{font:700 11px var(--mono);font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);flex:0 0 50px}
+.tk2{font:700 19px var(--mono);width:42px;height:42px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;background:#5CB8FF;color:#0B0C0D}
+.chk{font:700 14.5px var(--mono);border:1.5px solid #FFB534;color:#FFB534;border-radius:6px;padding:10px 12px;white-space:nowrap}
+.rw{font:700 19px var(--mono);width:56px;height:42px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px}
+.rw.zero{background:var(--tile);color:#fff} .rw.win{background:var(--accent);color:#0B0C0D}
+.llm{font:700 17px var(--mono);background:#5CB8FF;color:#0B0C0D;border-radius:8px;padding:0 16px;height:44px;display:inline-flex;align-items:center}
+.hlbox{transition:outline-color .3s;outline:2px solid transparent;outline-offset:8px;border-radius:6px}
+.hlbox.cur{outline-color:var(--accent)}
+/* a rollout, token by token: one row per token */
+.rgrid{display:grid;grid-template-columns:58px auto 18px auto 18px 300px 18px auto;column-gap:12px;row-gap:12px;align-items:center;justify-content:start}
+.rgrid>b{font:700 11px var(--mono);letter-spacing:.12em;text-transform:uppercase}
+.rgrid>em{font:700 11px var(--mono);font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.stt{display:flex;align-items:center;gap:8px}
+.pmt{background:var(--accent);color:#0B0C0D;border-radius:6px;height:42px;padding:0 12px;display:inline-flex;align-items:center;font:700 14px var(--mono);white-space:nowrap}
+.pst{display:flex;gap:2px}
+.sg{display:flex;flex-direction:column;align-items:center;flex:0 0 auto}
+.sg small{height:18px;font:700 11.5px var(--mono);color:var(--muted);white-space:nowrap}
+.sg b{display:flex;align-items:center;justify-content:center;width:100%;height:42px;background:var(--tile);color:#fff;font:700 16px var(--mono);transition:background .3s,color .3s}
+.sg:first-child b{border-radius:6px 0 0 6px} .sg:last-child b{border-radius:0 6px 6px 0}
+.sg.on b,.sg.cur b{background:#5CB8FF;color:#0B0C0D}
+.sg.on small,.sg.cur small{color:#5CB8FF}
+.sg i{height:18px}
+.tk2.end{width:58px;font-size:13.5px;background:none;border:2px solid #5CB8FF;color:#5CB8FF}
+.vcol{align-items:center;justify-content:center;gap:10px}
+.vcol>b{font:700 11px var(--mono);letter-spacing:.12em;text-transform:uppercase}
+.fly{position:relative;z-index:5}
+.fly[data-step]{transform:translate(var(--dx),var(--dy));transition:opacity .15s ease}
+.fly[data-step].in{transform:none;transition:opacity .15s ease,transform .9s cubic-bezier(.45,0,.2,1)}
+.endw{position:relative;display:inline-flex}
+.endw i{position:absolute;top:calc(100% + 6px);right:0;font:700 9.5px var(--mono);font-style:normal;letter-spacing:.08em;text-transform:uppercase;color:#5CB8FF;white-space:nowrap}
+.vnote{position:relative;align-self:flex-end;margin-top:18px;background:var(--panel);border:2px solid var(--accent);border-radius:12px;padding:12px 18px;display:flex;flex-direction:column;gap:8px;white-space:nowrap}
+.vnote::before{content:"";position:absolute;top:-9px;right:94px;width:14px;height:14px;background:var(--panel);border-left:2px solid var(--accent);border-top:2px solid var(--accent);transform:rotate(45deg)}
+.vnote b{background:var(--accent);color:#0B0C0D;border-radius:999px;padding:7px 16px;font:700 13.5px var(--mono)}
+.vnote span{font-size:16.5px;font-weight:500}
+.vnote small{font-size:12.5px;color:var(--muted)}
+.vnote.lft{align-self:flex-start} .vnote.lft::before{right:auto;left:44px}
+.hlbox{position:relative}
+.hlbox::after{content:"";position:absolute;inset:-10px;border-radius:14px;pointer-events:none;--g:#CEEB13}
+.hlbox.cur::after{animation:nglow 2.4s ease-in-out infinite}
+/* breaker into a rollout: the tries arrive where the last slide left them, then move */
+.mv{transform-origin:0 0}
+.slide.active .mv{animation:mvin 1.1s cubic-bezier(.5,0,.2,1) .35s both}
+@keyframes mvin{from{transform:translate(var(--tx),var(--ty)) scale(.8)}to{transform:none}}
+.slide.active .mv .rtag{animation:fadein .4s ease 1.35s both}
+.slide.active .lat{animation:fadein .5s ease 1.7s both}
+/* where the reward comes from */
+.vgrid{display:grid;grid-template-columns:auto 18px auto 18px auto 18px auto;column-gap:8px;row-gap:9px;align-items:center;justify-content:start}
+.vgrid>b,.vh{font:700 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;white-space:nowrap}
+.vh{display:block;margin:18px 0 8px}
+.txt{width:92px;height:42px;border-radius:6px;background:#5CB8FF;display:inline-flex;flex-direction:column;justify-content:center;gap:5px;padding:0 13px}
+.txt i{display:block;height:3px;border-radius:2px;background:#0B0C0D;opacity:.7} .txt i:last-child{width:58%}
+.rmod{width:92px;height:42px;display:inline-flex;align-items:center;justify-content:center}
+.nnet circle{fill:#fff} .nnet .e path{stroke:#fff;stroke-width:1;opacity:.55;fill:none}
+.tbox{display:flex;align-items:center;gap:14px;background:var(--bg);border:1.5px solid var(--line);border-radius:10px;padding:0 16px;height:74px}
+.tbox em{font:700 16px var(--mono);font-style:normal;color:var(--muted)}
+.pr{display:inline-flex;gap:4px}
+.pr i{width:30px;height:30px;border-radius:5px;background:var(--tile);color:#fff;font:700 13px var(--mono);font-style:normal;display:inline-flex;align-items:center;justify-content:center}
+.pr i.ok{background:#5CB8FF;color:#0B0C0D;outline:2px solid var(--accent);outline-offset:1px}
+.nmrow{display:flex;align-items:center;gap:10px;margin-top:auto;white-space:nowrap}
+.nmrow b{background:var(--g);color:#0B0C0D;border-radius:999px;padding:6px 14px;font:700 13.5px var(--mono)}
+.nmrow span{font-size:16px;font-weight:500}
+.nmrow small{font-size:12.5px;color:var(--muted);margin-left:auto}
+/* GRPO, one word of the name per card */
+.gtop{display:flex;align-items:center;gap:8px;height:42px;margin:10px 0 14px;font:700 13px var(--mono);white-space:nowrap}
+.gtop em,.gg em{font:700 11px var(--mono);font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.gg{display:grid;column-gap:10px;row-gap:10px;align-items:center;justify-content:start}
+.gg>b{font:700 11px var(--mono);letter-spacing:.12em;text-transform:uppercase;white-space:nowrap}
+.gg>i{font:700 17px var(--mono);font-style:normal;color:var(--muted);text-align:center}
+.gg.g1{grid-template-columns:52px auto 18px auto}
+.gg.g2{grid-template-columns:auto 14px auto 14px auto}
+.gg.g3{grid-template-columns:auto;row-gap:3px}
+.avg{font:700 16px var(--mono);width:64px;height:42px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;border:2px solid var(--dim);color:#fff}
+.adv{font:700 17px var(--mono);width:84px;height:42px;display:inline-flex;align-items:center;justify-content:center;border-radius:6px;color:#0B0C0D}
+.adv.pos{background:var(--accent)} .adv.neg{background:#FF74A8}
+.pst.sm .sg i{display:none}
+.sg.gup small{color:var(--accent)} .sg.gdn small{color:#FF74A8}
+/* maths: MathML, in a maths face where the machine has one */
+math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math","STIXGeneral",serif}
+.meq{margin-top:54px;display:flex;flex-direction:column;align-items:center;gap:26px}
+.meq small{font:700 12px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--muted)}
+.meq math{font-size:40px} .meq math+math{font-size:30px}
+/* GRPO as one picture */
+.tw{transition:color .3s} .tw.cur{color:var(--c)}
+.abs{position:absolute}
+.mh{position:absolute;text-align:center;white-space:nowrap} .mh.l{text-align:left}
+.mh math{font-size:25px}
+.mh small,.cap2{display:block;font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-top:5px}
+.cap2{position:absolute;text-align:center;margin-top:0}
+.tl{position:absolute;font:700 11px var(--mono);font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.trow{position:absolute;display:flex;gap:6px}
+.tkb{position:relative;display:inline-block;width:40px;height:40px;border-radius:6px;background:#5CB8FF;transition:background .35s ease;transition-delay:calc(var(--k,0)*90ms)}
+.tkb::after{content:"";position:absolute;left:13px;top:15px;border-left:7px solid transparent;border-right:7px solid transparent;opacity:0;transition:opacity .35s ease;transition-delay:calc(var(--k,0)*90ms)}
+.trow.pos .tkb::after,.tkb.up::after{border-bottom:10px solid #0B0C0D}
+.trow.neg .tkb::after,.tkb.dnn::after{border-top:10px solid #0B0C0D}
+.trow.cur.pos .tkb,.tkb.up{background:var(--accent)} .trow.cur.neg .tkb,.tkb.dnn{background:#FF74A8}
+.trow.cur .tkb::after,.tkb.up::after,.tkb.dnn::after{opacity:1}
+.avgline{position:absolute;height:2px;background:var(--dim)}
+.lgd{position:absolute;display:flex;align-items:center;gap:8px;font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.lgd .tkb{width:26px;height:26px;border-radius:5px} .lgd .tkb::after{left:7px;top:9px;border-left-width:6px;border-right-width:6px}
+.lgd .tkb.up::after{border-bottom-width:8px} .lgd .tkb.dnn::after{border-top-width:8px}
+.w.lo{stroke:var(--dim);stroke-width:1.5;marker-end:url(#md2)} .w.lo.nm{marker-end:none}
+/* one token's share of the loss */
+.pbar{position:absolute;width:360px;height:18px;border-radius:4px;background:var(--tile)}
+.pbar .fill{position:absolute;left:0;top:0;height:100%;border-radius:4px;width:calc(var(--b)*1%);transition:width .8s cubic-bezier(.4,0,.2,1)}
+.pbar.cur .fill{width:calc(var(--a)*1%)}
+.pbar.pos .fill{background:var(--accent)} .pbar.neg .fill{background:#FF74A8}
+.pbar .nt{position:absolute;left:calc(var(--b)*1%);top:-9px;bottom:-9px;width:2px;margin-left:-1px;background:#fff}
+.pbar .nl,.pbar .al{position:absolute;transform:translateX(-50%);white-space:nowrap;font:700 10.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.pbar .nl{left:calc(var(--b)*1%);top:-32px} .pbar .al{left:calc(var(--a)*1%);top:30px}
+.pbar .nl b,.pbar .al b{font-size:14px;letter-spacing:0;color:#fff;margin-right:5px}
+.pbar.pos .al b{color:var(--accent)} .pbar.neg .al b{color:#FF74A8}
+.num2{position:absolute;display:flex;align-items:center;gap:10px;font:700 21px var(--mono);white-space:nowrap}
+.num2 .lo{color:#3DEBA6;display:inline-flex;align-items:baseline;gap:8px}
+.num2 .lo small{font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase}
+/* the loss, decoded */
+.dq{display:flex;align-items:baseline;justify-content:center;gap:10px}
+.dq math{font-size:40px}
+.dpic{position:relative;width:660px;height:164px;margin-top:34px}
+.dpic .tkb{width:30px;height:30px;border-radius:5px} .dpic .trow{gap:5px}
+.dpic .tkb::after{left:9px;top:11px;border-left-width:6px;border-right-width:6px}
+.dpic .trow.pos .tkb::after{border-bottom-width:8px} .dpic .trow.neg .tkb::after{border-top-width:8px}
+.dpic .adv{width:74px;height:30px;font-size:14px}
+.ring{position:absolute;border:2.5px solid #fff;border-radius:9px;pointer-events:none}
+.note2{position:absolute;left:520px;top:48px;white-space:nowrap}
+.note2 math{font-size:30px}
+.note2 small{display:block;font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-top:6px}
+/* every step is two workloads */
+.dpic .rw{width:44px;height:30px;font-size:14px}
+.wr .tkb{animation:pop 4.4s linear infinite both;animation-delay:calc(var(--j)*.24s)}
+.wk{position:absolute;width:400px;text-align:center;font:700 30px var(--mono);color:var(--wc)}
+.fcs{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:12px}
+.fcs span{font:700 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:#fff;border:1.5px solid var(--wc);border-radius:999px;padding:6px 12px;white-space:nowrap}
+/* two stacks: logo tiles */
+.ltile{background:#fff;border-radius:9px;height:52px;margin-top:10px;display:flex;align-items:center;justify-content:center;gap:12px}
+.ltile img{max-height:30px;max-width:150px}
+.tall{justify-content:center} .tall .ltile{height:62px;margin-top:0} .tall .ltile+.ltile{margin-top:16px} .tall .ltile img{max-height:34px;max-width:170px}
+.ltile small,.ltile b{font-family:var(--mono);color:#0B0C0D;white-space:nowrap}
+.ltile small{font-size:12.5px;font-weight:700;color:#4A4F55}
+.ltile b{font-size:17px}
+.flowr{display:flex;align-items:center;justify-content:space-between;margin-top:12px;font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.gchips{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:14px}
+.gchips span{font:700 10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:#fff;border:1.5px solid var(--dim);border-radius:999px;padding:6px 0;text-align:center;white-space:nowrap}
+/* just an API: your loop above the line, calls below it */
+.neo.csoe{--g:#7799B6}
+.stp2{position:absolute;transform:translateX(-50%);border:2px solid var(--g);border-radius:10px;padding:10px 18px;font:700 15px var(--mono);white-space:nowrap;background:var(--panel)}
+.apil{position:absolute;text-align:center;font:700 12px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#fff;white-space:nowrap}
+.call{position:absolute;transform:translateX(-50%);display:flex;align-items:center;font:700 15px var(--mono);color:#fff;background:var(--bg);border:2px solid var(--g);border-radius:8px;padding:10px 14px;white-space:nowrap}
+.call i{display:block;width:2px;height:20px;background:var(--line);margin:0 12px}
+.ghost{position:absolute;transform:translateX(-50%);border:1.5px dashed var(--dim);border-radius:8px;padding:8px 16px;font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);white-space:nowrap;text-align:center}
+.ghost.wide{transform:none;padding:7px 0}
+/* the flow of one step: two lanes and the wire between them */
+.bdg{position:absolute;width:58px;height:58px;border-radius:50%;background:var(--bg);border:2px solid var(--g);display:flex;align-items:center;justify-content:center;z-index:3}
+.bdg svg{width:30px;height:30px}
+.call2{position:absolute;transform:translate(-50%,-50%);background:var(--bg);border:2px solid var(--g);border-radius:8px;padding:4px 12px 6px;white-space:nowrap;line-height:1.15}
+.call2 small{display:block;font:700 10.5px var(--mono);color:var(--dim)}
+.call2 b{display:block;font:700 13.5px var(--mono);color:var(--g)}
+.ret{position:absolute;transform:translate(-50%,-50%);background:var(--bg);border:1.5px dashed var(--g);border-radius:999px;padding:6px 16px;font:700 11.5px var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.ret b{color:#fff;background:var(--g);color:#0B0C0D;border-radius:4px;padding:1px 6px}
+.wl{position:absolute;text-align:center;font:700 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim);white-space:nowrap}
+.lc{position:absolute;transform:translateY(-50%);display:flex;align-items:center;gap:10px;font-size:15.5px;font-weight:500;white-space:nowrap}
+.lc small{font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.lpt{display:inline-flex;flex-direction:column;align-items:center;gap:3px}
+.lpt i{width:26px;height:26px;border-radius:5px;background:#5CB8FF}
+.lpt em{font:700 10.5px var(--mono);font-style:normal;color:#fff}
+/* the merged block diagram: an aligned grid, one-line calls of one width */
+.lbx{position:absolute;width:268px;height:44px;border:1.5px solid var(--line);border-radius:8px;background:var(--bg);display:flex;align-items:center;gap:10px;padding:0 12px;font-size:13px;font-weight:500;white-space:nowrap}
+.lbx small{font:700 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);margin-right:auto}
+.lbx .lpt i{width:18px;height:18px;border-radius:4px} .lbx .lpt em{font-size:9.5px} .lbx .lpt{gap:2px}
+.callx{position:absolute;height:34px;display:flex;align-items:center;justify-content:center;background:var(--bg);border:2px solid var(--g);border-radius:8px;white-space:nowrap;font:700 12.5px var(--mono)}
+.callx{--g:var(--accent)} .callx small{font:inherit;color:var(--muted)} .callx b{font:inherit;color:var(--g)}
+.retx{position:absolute;height:30px;display:flex;align-items:center;justify-content:center;gap:8px;background:var(--bg);border:1.5px dashed var(--g);border-radius:999px;font:700 11px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.retx{--g:#5CB8FF} .retx b{background:var(--g);color:#0B0C0D;border-radius:4px;padding:1px 7px}
+.cbx{position:absolute;border:1.5px solid var(--g);border-radius:10px;background:var(--bg);display:flex;align-items:center;justify-content:space-between;padding:0 14px;white-space:nowrap}
+.cbx small{display:block;font:700 10px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--g)}
+.cbx b{display:block;font:700 19px var(--mono);margin:3px 0 4px}
+.cbx span{display:block;font-size:12.5px;color:var(--muted)}
+.cbx.one small{color:var(--muted)} .cbx.one b{margin:0;color:var(--g)}
+.cbx.gp{--g:var(--line)} .cbx.gp b{margin:0;font-size:14px} .cbx.gp .gpu{display:block;width:34px;height:22px;border-width:1.5px}
+.cbx.gp .gpu::after{right:4px;top:4px;width:5px;height:5px}
+.typ{display:flex;flex-direction:column;gap:5px}
+.typ div{display:flex;gap:4px}
+.typ i{width:11px;height:11px;border-radius:3px;background:#5CB8FF;animation:pop 3.6s linear infinite both;animation-delay:calc(var(--j)*.2s)}
+.lbx.dtm{height:100px;flex-direction:column;align-items:stretch;justify-content:center;gap:8px}
+.lbx.dtm span{font-size:13px}
+.lbx.dtm u{text-decoration:none;font:700 10px var(--mono);border:1.5px solid var(--dim);border-radius:5px;padding:3px 7px;color:#fff}
+.lbx.sttc{position:relative}
+.lbx .rws{display:inline-flex;gap:5px} .lbx .rw{width:32px;height:26px;font-size:13px;border-radius:5px}
+.lbx.dtm{transition:border-color .3s} .lbx.dtm small{transition:color .3s}
+.lbx.dtm.cur,.lbx.dtm.lit{border-color:var(--accent);--g:var(--accent)}
+.lbx.dtm.cur small,.lbx.dtm.lit small{color:var(--accent)}
+.lbx.dtm.cur{animation:nglow 2.4s ease-in-out infinite}
+.lbx.dtm.lit{box-shadow:0 0 16px -2px var(--accent)}
+.wires.wz.dimmed{opacity:0}
+.fa{flex:1;height:2px;background:#fff;position:relative;margin:0 4px 0 14px}
+.fa::after{content:"";position:absolute;right:-1px;top:-4px;border-left:9px solid #fff;border-top:5px solid transparent;border-bottom:5px solid transparent}
+.fa.lf{margin:0 14px 0 4px} .fa.lf::after{right:auto;left:-1px;border-left:none;border-right:9px solid #fff}
+.w.lo.bk{stroke-dasharray:6 6}
+.w.lo.cur{stroke:#fff;stroke-width:2;stroke-dasharray:9 7;animation:flow 1s linear infinite;marker-end:url(#mw2)}
+.recap{zoom:1.25;display:flex;flex-direction:column;align-items:flex-start;gap:14px}
+.rtag{margin-top:auto;display:flex;align-items:center;gap:10px;white-space:nowrap}
+.rtag b{background:var(--accent);color:#0B0C0D;border-radius:999px;padding:7px 16px;font:700 13.5px var(--mono)}
+.rtag small{font-size:12.5px;color:var(--muted)}
+.trygrid{display:grid;grid-template-columns:52px auto 18px auto 18px auto;column-gap:10px;row-gap:14px;align-items:center;justify-content:start;margin-top:22px}
+.trygrid b{font:700 11px var(--mono);letter-spacing:.12em;text-transform:uppercase}
+.trygrid em{font:700 11px var(--mono);font-style:normal;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.toks{display:flex;gap:8px}
+.pop{animation:pop 10s linear infinite both}
+@keyframes pop{0%{opacity:.1}4%,86%{opacity:1}94%,100%{opacity:.1}}
+
+/* PPO and GRPO */
+.arch text{font-family:var(--mono);fill:#fff}
+.arch .rowl{font-size:26px;font-weight:700}
+.arch .nd rect{fill:var(--panel);stroke:var(--line);stroke-width:1.5}
+.arch .nd text{font-size:15px;font-weight:700;text-anchor:middle}
+.arch .nd text.g2{font-family:var(--sans);font-size:11.5px;font-weight:400;fill:var(--muted)}
+.arch .nd.tr rect{stroke:var(--accent);stroke-width:2.5}
+.arch .nd.fz rect{fill:var(--cloud);stroke:var(--cloud-line)}
+.arch .gl{font-family:var(--sans);font-size:12.5px;fill:var(--muted);text-anchor:middle}
+.arch .kl{font-size:12px;font-weight:700;fill:var(--slate)}
+.arch .hot rect{fill:var(--accent);stroke:var(--accent)} .arch .hot text{fill:#0B0C0D}
+.arch .gone rect{fill:#2A200E;stroke:var(--gold);stroke-width:2.5} .arch .gone text{fill:var(--gold)}
+.arch .lg text{font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.12em;fill:var(--muted)}
+
+/* slide 12: one GRPO step */
+.lap{width:20px;height:20px}
+.stn{cursor:pointer;transition:box-shadow .3s,border-color .3s}
+.stn.on{border-color:var(--accent);box-shadow:0 0 0 2.5px var(--accent)}
+.stn.on .nb{background:var(--accent);color:#0B0C0D}
+.stn .ct{font-size:19px} .stn .nb{width:26px;height:26px;flex-basis:26px;font-size:14px}
+.gfx{margin-top:10px;height:46px;display:flex;align-items:center}
+.mini{display:grid;grid-template-columns:repeat(8,1fr);gap:4px;width:100%}
+.mini .tile{font-size:12.5px;padding:6px 0}
+.chips{display:flex;gap:6px}
+.chips span{font:700 12.5px var(--mono);border:1.5px solid var(--line);background:var(--bg);border-radius:5px;padding:6px 8px;white-space:nowrap}
+.chips span.frz{border-style:dashed;color:var(--muted)} .chips span.lora{background:var(--accent);border-color:var(--accent);color:#0B0C0D}
+.one{position:absolute;text-align:center}
+.one b{display:block;font:700 30px var(--mono)}
+.one span{font:700 12px var(--mono);letter-spacing:.16em;color:var(--muted)}
+
+/* slide 13: the loss */
+.eq{font-family:var(--mono);font-size:46px;font-weight:700;display:flex;gap:18px;align-items:baseline;justify-content:center}
+.eq sub{font-size:24px}
+.eq .y{color:var(--accent)}
+.exp{position:relative;width:1152px;height:34px;margin-top:26px}
+.exp div{position:absolute;inset:0;text-align:center;font-size:23px;font-weight:500;white-space:nowrap}
+.exp b{color:var(--accent);font-weight:500}
+.lgr{display:grid;grid-template-columns:96px 130px 26px repeat(4,104px) 130px;gap:8px;align-items:center;margin-top:30px}
+.lgr .hd{font:700 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:var(--slate);text-align:center}
+.lgr .who{font:700 13px var(--mono);letter-spacing:.1em;text-transform:uppercase;text-align:right;padding-right:6px}
+.lgr .a{font:700 19px var(--mono);text-align:center;padding:12px 0;border-radius:8px}
+.lgr .a.p{background:var(--green)} .lgr .a.n{background:var(--gold);color:#0B0C0D}
+.lgr .x{font:700 20px var(--mono);text-align:center;color:var(--muted)}
+.lgr .c{font:700 17px var(--mono);text-align:center;padding:12px 0;border-radius:8px;border:1.5px solid}
+.lgr .c.p{border-color:var(--green);color:#9AD694;background:#16241A}
+.lgr .c.n{border-color:var(--gold);color:#E6A441;background:#2A200E}
+.lgr .sum{font:700 16px var(--mono);color:#fff;padding-left:10px;white-space:nowrap}
+
+/* slide 14: two workloads */
+.seq{position:relative;display:grid;grid-template-columns:repeat(12,1fr);gap:5px;margin-top:16px}
+.seq span{height:30px;border-radius:4px;background:var(--slate)}
+.seq::after{content:'';position:absolute;top:-2px;bottom:-2px;right:0;width:100%;background:var(--cloud);animation:reveal 4.8s steps(12,start) infinite}
+@keyframes reveal{from{width:100%}to{width:0}}
+.pass{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;margin-top:16px}
+.pass span{height:30px;border-radius:4px;background:var(--slate);font:700 12px var(--mono);letter-spacing:.12em;color:#0B0C0D;
+           display:flex;align-items:center;justify-content:center;text-transform:uppercase;animation:pulse 2.4s ease-in-out infinite}
+.pass span:nth-child(2){animation-delay:.4s} .pass span:nth-child(3){animation-delay:.8s}
+@keyframes pulse{0%,100%{opacity:.4}30%{opacity:1}}
+.facts{margin-top:16px;font:15.5px/1.9 var(--mono)}
+.facts b{color:var(--accent)}
+
+/* slide 15: your side and Crusoe */
+.gnd{position:absolute;border-radius:14px;border:1.5px solid var(--line);background:var(--ground)}
+.gnd.cloud{background:var(--cloud);border-color:var(--cloud-line)}
+.tab{position:absolute;height:30px;padding:0 18px;border-radius:8px 8px 0 0;font:700 12.5px var(--mono);letter-spacing:.16em;
+     text-transform:uppercase;color:#0B0C0D;display:flex;align-items:center}
+.tab.l{background:var(--gold)} .tab.c{background:var(--slate)}
+.hrow{position:absolute;display:flex;align-items:center;gap:14px;font:700 23px var(--mono);white-space:nowrap}
+.item{position:absolute;background:var(--panel);border:1.5px solid var(--line);border-radius:10px;display:flex;align-items:center;
+      gap:12px;padding:0 14px;transition:border-color .3s,box-shadow .3s}
+.item b{font:700 18px var(--mono)}
+.item small{margin-left:auto;font:700 11.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);white-space:nowrap}
+.item.on,.svc.on{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
+.item.on .nb{background:var(--accent)}
+.cbox{position:absolute;background:var(--panel);border:1.5px solid #fff;border-radius:10px;padding:12px 0}
+.cbox .hd{display:flex;align-items:center;gap:12px;padding:0 14px;height:30px;font:700 18px var(--mono)}
+.cbox pre{font:15px/34px var(--mono);margin-top:8px;white-space:pre}
+.svc{position:absolute;background:var(--panel);border:1.5px solid var(--line);border-radius:10px;padding:11px 16px;transition:border-color .3s,box-shadow .3s}
+.svc .ey{font:700 11.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--slate)}
+.svc .nm{font:700 22px var(--mono);margin-top:2px}
+.svc .sm{font:700 11.5px var(--mono);letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-top:5px}
+.sdk{position:absolute;background:var(--accent);color:#0B0C0D;border-radius:12px;text-align:center;font:700 15px var(--mono);
+     display:flex;flex-direction:column;justify-content:center}
+.sdk small{font-weight:400;font-size:10.5px;letter-spacing:.14em;text-transform:uppercase;margin-top:3px}
+.wlab{position:absolute;font:700 13px var(--mono);white-space:nowrap}
+.w.adp{stroke:var(--green);stroke-dasharray:3 6;stroke-linecap:round;marker-end:none}
+.w.adp.on{stroke:var(--accent);stroke-dasharray:12 8}
+.gpus{position:absolute;border:2.5px solid var(--green);border-radius:12px;background:#14211A;display:flex;align-items:center;
+      gap:14px;padding:0 18px;animation:glow 2.6s ease-in-out infinite}
+@keyframes glow{0%,100%{box-shadow:0 0 6px rgba(83,141,78,.35)}50%{box-shadow:0 0 18px rgba(206,235,19,.35)}}
+.gpu{width:44px;height:30px;border:2px solid var(--slate);border-radius:5px;position:relative}
+.gpu::after{content:'';position:absolute;right:5px;top:5px;width:6px;height:6px;border-radius:50%;background:var(--accent);animation:blink 1.6s ease-in-out infinite}
+.gpu:nth-child(3)::after{animation-delay:.4s} .gpu:nth-child(4)::after{animation-delay:.8s} .gpu:nth-child(5)::after{animation-delay:1.2s}
+@keyframes blink{0%,100%{opacity:1}50%{opacity:.15}}
+
+.svc{display:flex;align-items:center}
+.svc-ey{font:700 11.5px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#7FC07A}
+.mg{margin-left:auto;display:grid;grid-template-columns:repeat(4,18px);gap:4px}
+.mg i{width:18px;height:18px;border-radius:3px;background:var(--tile);animation:tilein 2.4s ease-in-out infinite}
+.mg i.g{background:var(--green)} .mg i:nth-child(3n+2){animation-delay:.3s} .mg i:nth-child(3n){animation-delay:.6s}
+@keyframes tilein{0%,100%{opacity:1}50%{opacity:.35}}
+.lossi{stroke-dasharray:100;animation:drawl 2.4s ease-in-out infinite}
+@keyframes drawl{0%{stroke-dashoffset:100}60%,100%{stroke-dashoffset:0}}
+
+/* the datum: rollout 2 repacked as four rows of the same length */
+.dk{position:absolute;width:82px;height:44px;border-radius:6px;font:700 15px var(--mono);display:flex;align-items:center;justify-content:center;white-space:nowrap}
+.dk.p{background:var(--accent);color:#0B0C0D} .dk.a{background:#5CB8FF;color:#0B0C0D}
+.dk.e{border:2px solid #5CB8FF;color:#5CB8FF;font-size:14px}
+.dk.z{border:1.5px dashed #5C6066;color:var(--dim)}
+.dk.lp{border:2px solid #5CB8FF;color:#fff}
+.dk.av{background:var(--accent);color:#0B0C0D;font-size:14px}
+.dlb{position:absolute;text-align:right;font:700 16px var(--mono);white-space:nowrap;line-height:1.2}
+.dlb small{display:block;font:400 12.5px var(--sans);color:var(--muted);margin-top:2px}
+.dlb.m{color:var(--muted);font-size:11px;letter-spacing:.12em;text-transform:uppercase;padding-top:5px}
+.dlb.m small{text-transform:none;letter-spacing:0}
+.lfi{position:absolute;text-align:right;font:700 11px var(--mono);color:var(--dim);white-space:nowrap}
+.dk[data-step]{transform:translateY(8px);transition:opacity .45s ease,transform .45s ease;transition-delay:calc(var(--k,0)*55ms)}
+.dk[data-step].in{transform:none}
+.dlb[data-step],.dmt[data-step],.dbrc[data-step]{transition:opacity .5s ease}
+.shf[data-step]{transform:translateX(90px)}
+.shf[data-step].in{transform:none;transition:opacity .3s ease,transform .95s cubic-bezier(.45,0,.2,1) .85s}
+.dmt{position:absolute;height:44px;display:flex;align-items:center;gap:10px;white-space:nowrap}
+.dmt i{display:block;width:12px;height:1.5px;background:var(--dim);flex:0 0 auto}
+.dmt math{font-size:25px;margin-top:4px}
+.dmt small{position:absolute;left:22px;top:37px;font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.jx{font:17px/31px var(--mono);white-space:pre;color:#fff;margin:0}
+.jt{display:inline-block;width:72px;height:25px;line-height:25px;text-align:center;border-radius:5px;font:700 13.5px/25px var(--mono);vertical-align:middle}
+.jt.p,.jt.av{background:var(--accent);color:#0B0C0D} .jt.a{background:#5CB8FF;color:#0B0C0D}
+.jt.e{box-shadow:inset 0 0 0 1.5px #5CB8FF;color:#5CB8FF;font-size:12.5px} .jt.lp{box-shadow:inset 0 0 0 1.5px #5CB8FF;color:#fff}
+.jt.z{color:var(--dim)} .jt.av{font-size:12.5px}
+.jnote{align-self:flex-end;font:700 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+.dbrc{position:absolute;border-top:2.5px solid;padding-top:7px;text-align:center;font:700 11.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;white-space:nowrap}
+
+/* the loop in code: one group of lines per click, tags say where each line runs */
+.cg{width:1152px;background:var(--bg);border:1.5px solid var(--line);border-radius:12px;padding:14px 0}
+.cr{display:flex;align-items:center;height:31px;padding:0 18px;font:15.5px var(--mono);white-space:pre;transition:background .25s,opacity .25s}
+.cr code{flex:1;font:inherit}
+.cr.hl{background:var(--hl)}
+.dtv{color:var(--accent);font-weight:700}
+.tg{font:700 11.5px var(--mono);letter-spacing:.14em;padding:4px 0;border-radius:999px;color:#0B0C0D;margin-left:8px;width:88px;text-align:center}
+.tg.c{background:#7799B6} .tg.l{background:#FFB534} .tg.x{visibility:hidden}
+
+/* slide 19 */
+.qr{width:190px;height:190px;border:2px dashed var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center;
+    background:var(--panel) center/cover no-repeat;font:700 12px var(--mono);letter-spacing:.14em;text-transform:uppercase;
+    color:var(--dim);text-align:center;line-height:1.7}
+.qr.filled{border:none} .qr.filled span{display:none}
+.qr.qbig{width:300px;height:300px;border-radius:14px;font-size:14px}
+.qrow{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:24px;min-height:34px}
+.qmk{width:32px;height:32px;fill:#fff;flex:0 0 auto}
+.qurl{font:24px var(--mono);white-space:nowrap}
+.qurl span{color:#9A9FA5} .qurl b{color:var(--accent);font-weight:700}
+.qrow.sm{gap:12px;margin-top:20px} .qrow.sm .qmk{width:26px;height:26px} .qrow.sm .qurl{font-size:20px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute"><defs>
+  <marker id="mw" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fff"/></marker>
+  <marker id="ma" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#CEEB13"/></marker>
+  <marker id="mw2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#fff"/></marker>
+  <marker id="ma2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#CEEB13"/></marker>
+  <marker id="mb2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#5CB8FF"/></marker>
+  <marker id="me2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.2" markerHeight="4.2" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#FFB534"/></marker>
+  <marker id="md2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#8F9499"/></marker>
+  <marker id="ms" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#7799B6"/></marker>
+</defs></svg>
+
+<div id="stage">
+
+<!-- TITLE -->
+<section class="slide">
+  <div class="bd">
+    <h1>Post-Training At Scale</h1>
+    <div class="tsub">Engineering The RL Loop For LLMs</div>
+    <div style="width:120px;height:6px;background:var(--accent);margin:30px 0 30px"></div>
+    <div class="mono" style="font-size:26px;font-weight:700">Suman Debnath</div>
+    <img src="img/crusoe-lockup-white.svg" alt="Crusoe" style="height:34px;margin-top:22px">
+  </div>
+  <div class="nsrc">Title: Post-training at scale, engineering the RL loop for LLMs.</div>
+</section>
+
+<!-- AGENDA, item 1 next -->
+<section class="slide agenda" data-cur="1">
+  <div class="nsrc">Agenda. One click highlights where we start.</div>
+</section>
+
+<!-- PIPELINE -->
+<section class="slide">
+  <h2 class="t">The LLM <span class="u">Training Pipeline</span></h2>
+  <div class="bd">
+  <div class="cv" style="height:520px">
+    <svg class="wires" viewBox="0 0 1152 520">
+      <rect class="frame" x="1" y="1" width="1150" height="236" rx="16"/>
+      <path class="w sm" d="M248 132 H284" data-step="2"/>
+      <path class="w sm" d="M596 132 H632" data-step="3"/>
+      <g data-step="5"><rect class="frame" x="1" y="319" width="1150" height="200" rx="16"/></g>
+      <path class="w sm acc flow" d="M884 222 V280 H690 V360" data-step="9"/>
+      <path class="w sm acc flow" d="M442 222 V360" data-step="9"/>
+    </svg>
+    <div class="flab" style="left:24px;top:16px">Conventional LLM training</div>
+
+    <div class="card neo rise" style="left:24px;top:46px;width:220px;height:172px" data-step="1" data-cur="1">
+      <div class="band"><span>Start</span></div>
+      <div class="cbody" style="padding-top:24px"><div class="ct">Initial LLM</div>
+        <div class="noise"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
+    </div>
+    <div class="card neo c1 rise" style="left:290px;top:46px;width:302px;height:172px" data-step="2" data-cur="2">
+      <div class="band"><span>Stage 1</span></div>
+      <div class="cbody" style="padding-top:24px"><div class="ct">Pretraining</div>
+        <div class="ntp"><span>The</span><span>cat</span><span>sat</span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><span class="t">on</span></div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:9px">trained on huge amounts of text</div></div>
+    </div>
+    <div class="card neo c2 rise" style="left:638px;top:46px;width:490px;height:172px" data-step="3" data-cur="3-4">
+      <div class="band"><span>Stage 2</span></div>
+      <div class="cbody" style="padding-top:24px"><div class="ct">Post-Training</div>
+        <div class="row" style="gap:10px;margin-top:10px">
+          <div class="sub2" data-cur="3"><div><b>Instruction tuning</b><em>SFT</em></div><small>improves task understanding</small></div>
+          <div class="sub2" data-cur="4" data-step="4"><div><b>Preference tuning</b><em>RLHF</em></div><small>preferred style of answers</small></div>
+        </div></div>
+    </div>
+
+    <!-- builds 1 to 4: the same prompt, answered at each stage, each answer under the block that produced it -->
+    <div class="pcard rise" style="left:24px;top:304px;width:220px;height:124px" data-step="2" data-undo="5"><small>Prompt</small>What is the capital<br>of France?</div>
+    <div class="out neo c1 rise" style="left:290px;top:304px;width:302px;height:124px" data-step="2" data-undo="5">
+      <div class="who">Pretrained</div><div class="tx">What is the capital of Italy?<br>What is the capital of Spain?<br>What is the ...</div></div>
+    <div class="out neo c2 rise" style="left:654px;top:304px;width:224px;height:124px" data-step="3" data-undo="5">
+      <div class="who">Instruction tuned</div><div class="tx">The capital of<br>France is Paris.</div></div>
+    <div class="out neo c2 rise" style="left:888px;top:304px;width:224px;height:124px" data-step="4" data-undo="5">
+      <div class="who">Preference tuned</div><div class="tx">Sure! The capital of<br>France is Paris.<br>Want a few facts?</div></div>
+
+    <!-- builds 5 to 9: the examples leave, the three ways arrive -->
+    <div class="pchip" style="left:24px;top:301px" data-step="5">Three ways to improve reasoning</div>
+    <div class="pn neo m1 rise" style="left:24px;top:366px;width:350px;height:132px" data-step="6" data-cur="6"><div class="pt"><span class="nb">1</span>Inference-Time Scaling</div><div class="pd">more compute per answer, same weights</div>
+      <div class="ntp"><span class="tile ok">72</span><span class="tile no">62</span><span class="tile ok">72</span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><span class="tile ok">72</span></div></div>
+    <div class="pn neo m2 rise" style="left:401px;top:366px;width:350px;height:132px" data-step="7" data-cur="7,9"><div class="pt"><span class="nb">2</span>Reinforcement Learning</div><div class="pd">try, score, update the weights</div>
+      <div class="ntp"><span>try</span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><span>score</span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><span class="t">update</span></div></div>
+    <div class="pn neo m3 rise" style="left:778px;top:366px;width:350px;height:132px" data-step="8" data-cur="8"><div class="pt"><span class="nb">3</span>Distillation</div><div class="pd">learn from a stronger model</div>
+      <div class="ntp"><span>teacher</span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><span class="t">student</span></div></div>
+  </div>
+  </div>
+  <div class="nsrc">Nine clicks. 1: the initial LLM, random weights. 2: pretraining, with the prompt and what a pretrained model does with it: fluent, but it only continues the text with more questions. 3: post-training, instruction tuning (SFT): it answers the question. 4: preference tuning (RLHF is one way to do it): it answers the way people prefer. Only the block you are on glows. 5: the examples leave and the heading "Three ways to improve reasoning" arrives alone. These are not a stage 3: they are techniques that can be mixed and matched. 6 to 8: the three ways, one per click. 9: RL can start from the post-trained model or straight from the base model, as DeepSeek R1-Zero did. Definitions follow Raschka, Build a Reasoning Model, section 1.2.</div>
+</section>
+
+<!-- BRIDGE TO SFT -->
+<section class="slide">
+  <div class="bd"><div class="line1">Before reasoning, how does <span style="color:#3DEBA6">supervised fine-tuning</span> work?</div></div>
+  <div class="nsrc">One line, then move on. We have the landscape. Before the reasoning part, a quick look at how stage 2 normally works, because RL is easier to understand as a contrast to it.</div>
+</section>
+
+<!-- SFT -->
+<section class="slide">
+  <h2 class="t">How <span class="u">Supervised Fine-Tuning</span> Works</h2>
+  <div class="bd">
+  <div class="cv" style="height:386px">
+    <svg class="wires" viewBox="0 0 1152 386">
+      <path class="w sm" d="M312 111 H344" data-step="2"/>
+      <path class="w sm" d="M808 111 H840" data-step="3"/>
+      <path class="w sm" d="M654 324 H740" data-step="4"/>
+    </svg>
+
+    <div class="card neo rise" style="left:0;top:0;width:308px;height:222px" data-step="1">
+      <div class="band"><span>A labeled example</span></div>
+      <div class="cbody"><div class="cd">a prompt, and the answer a person wrote</div>
+        <div class="ex p"><small>Prompt</small>What is the capital of France?</div>
+        <div class="ex a"><small>Answer</small>The capital of France is Paris.</div></div>
+    </div>
+
+    <div class="card neo c1 rise" style="left:348px;top:0;width:456px;height:222px" data-step="2">
+      <div class="band"><span>The pretrained model</span></div>
+      <div class="cbody"><div class="cd">reads the whole prompt, predicts the next token</div>
+        <div class="nxt">
+          <div class="ntp"><span>What</span><span>is</span><span>the</span><span>capital</span><span>of</span><span>France</span><span>?</span></div><span class="cell slot">next</span>
+          <em>label says</em><span class="cell l">The</span>
+          <em>model says</em><span class="cell m">What</span>
+        </div></div>
+    </div>
+
+    <div class="card neo c2 rise" style="left:844px;top:0;width:308px;height:222px" data-step="3">
+      <div class="band"><span>Update the weights</span></div>
+      <div class="cbody"><div class="cd">make the label more likely</div>
+        <svg width="276" height="104" viewBox="0 0 276 104" style="margin-top:6px">
+          <rect x="44" y="90" width="52" height="5" fill="#45DDF8"/>
+          <text x="70" y="82" text-anchor="middle" style="font:700 14px var(--mono);fill:#fff">0.02</text>
+          <path class="ar" d="M118 62 H162 M156 56 L162 62 L156 68" style="fill:none;stroke:#D2D4D6;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"/>
+          <rect x="184" y="24" width="52" height="71" fill="#3DEBA6"/>
+          <text x="210" y="16" text-anchor="middle" style="font:700 14px var(--mono);fill:#fff">0.90</text>
+        </svg>
+        <div class="hint mono">P("The") as the next token</div></div>
+    </div>
+
+    <div data-step="4">
+      <div class="pcard" style="left:96px;top:262px;width:220px;height:124px"><small>Prompt</small>What is the capital<br>of France?</div>
+      <div class="out neo c1" style="left:346px;top:262px;width:302px;height:124px"><div class="who">Before: pretrained</div><div class="tx">What is the capital of Italy?<br>What is the capital of Spain?<br>What is the ...</div></div>
+      <div class="tagg" style="left:680px;top:300px">SFT</div>
+      <div class="out neo c2" style="left:746px;top:262px;width:310px;height:124px"><div class="who">After: instruction tuned</div><div class="tx">The capital of<br>France is Paris.</div></div>
+    </div>
+  </div>
+  <div class="say" data-step="5">The model learns to copy the answers it <b>saw during training</b>.</div>
+  </div>
+  <div class="nsrc">Same prompt and same colors as the pipeline slide. 1: a labeled example, a prompt plus the answer a person wrote. 2: the whole prompt goes into the pretrained model and it predicts the token for the next position. The label says "The". The model says "What", because it wants to continue with another question, exactly as on the pipeline slide. The loss is computed on the answer tokens only, never on the prompt. 3: the weights are nudged so the label token becomes more likely, repeated for every answer token over many examples. 4: the same prompt before and after. 5: the limit, and the reason we need something else for reasoning: SFT can only imitate the answers it saw during training, and nobody wrote the reasoning steps down.</div>
+</section>
+
+<!-- INFERENCE-TIME SCALING -->
+<section class="slide">
+  <h2 class="t"><span class="nb" style="width:40px;height:40px;font-size:22px;background:#FF9F45;color:#0B0C0D;vertical-align:middle;margin-right:16px;position:relative;top:-3px">1</span><span class="u">Inference-Time</span> Scaling</h2>
+  <div class="bd">
+  <div class="cv" style="height:518px">
+    <svg class="wires" viewBox="0 0 1152 518">
+      <path class="w sm" d="M584 50 H644" data-step="1"/>
+    </svg>
+    <div data-step="1">
+      <div class="pcard" style="left:150px;top:0;width:430px;height:100px"><small>Prompt</small>Roger has 5 balls. He buys 2 boxes<br>of 3 balls. How many balls now?</div>
+      <div class="out neo c2" style="left:648px;top:0;width:354px;height:100px"><div class="who">Model, answering directly</div>
+        <div class="ntp" style="margin-top:10px"><span class="tile no" style="width:44px;font-size:15px">10</span><span style="border:0;background:none;color:var(--muted);font-weight:400">the right answer is 11</span></div></div>
+    </div>
+
+    <div class="card neo m1 rise" style="left:0;top:128px;width:368px;height:390px" data-step="2">
+      <div class="band"><span>Chain of thought</span></div>
+      <div class="cbody"><div class="cd">add one sentence to the prompt</div>
+        <div class="ex p q"><small>Prompt</small>Roger has 5 balls. He buys 2 boxes<br>of 3 balls. How many balls now?<br><mark>Think step by step.</mark></div>
+        <div class="reply"><small>Model</small>2 boxes &#215; 3 balls = 6 balls<br>5 balls + 6 balls = 11 balls<br>Answer: <b>11</b></div></div>
+    </div>
+
+    <div class="card neo m1 rise" style="left:392px;top:128px;width:368px;height:390px" data-step="3">
+      <div class="band"><span>Self-consistency</span></div>
+      <div class="cbody"><div class="cd">send the same prompt several times</div>
+        <div class="ex p q"><small>Prompt, sent 5 times</small>Roger has 5 balls. He buys 2 boxes<br>of 3 balls. How many balls now?</div>
+        <div class="reply"><small>Model, 5 answers</small><div class="ntp"><span class="tile ok">11</span><span class="tile no">10</span><span class="tile ok">11</span><span class="tile ok">11</span><span class="tile no">21</span></div></div>
+        <div class="reply"><small>Most common answer</small>Answer: <b>11</b></div></div>
+    </div>
+
+    <div class="card neo m1 rise" style="left:784px;top:128px;width:368px;height:390px" data-step="4">
+      <div class="band"><span>Self-refinement</span></div>
+      <div class="cbody"><div class="cd">ask the model to check its own answer</div>
+        <div class="ex p q"><small>Prompt</small>Roger has 5 balls. He buys 2 boxes<br>of 3 balls. How many balls now?</div>
+        <div class="reply"><small>Model</small>Answer: 10</div>
+        <div class="ex p" style="margin-top:8px"><mark>Check your answer.</mark></div>
+        <div class="reply"><small>Model</small>2 boxes of 3 balls is 6 balls.<br>5 + 6 = 11. Answer: <b>11</b></div></div>
+    </div>
+  </div>
+  <div class="say" style="margin-top:18px" data-step="5">The model itself never changes, so the extra compute is paid on <b>every question</b>.</div>
+  </div>
+  <div class="nsrc">Way number 1 from the pipeline slide, same orange and the same number. 1: a simple two-step word problem. Asked directly, the model adds everything up and says 10. The right answer is 11. 2: chain of thought. The prompt is the same question plus one sentence, "Think step by step." The model writes the steps and gets 11. 3: self-consistency. The prompt does not change at all, it is sent five times and the most common answer wins. 4: self-refinement. First the plain question, then a second prompt asking the model to check its answer, and it corrects itself. 5: in all three the weights are untouched, so the extra compute is paid again on every question. That is the reason to look at way number 2, which changes the weights. After Raschka, Build a Reasoning Model, chapters 4 and 5.</div>
+</section>
+
+<!-- AGENDA, item 2 next -->
+<section class="slide agenda" data-cur="2">
+  <div class="nsrc">Agenda. Click to tick the pipeline and move to RL.</div>
+</section>
+
+<!-- RL LOOP -->
+<section class="slide">
+  <h2 class="t"><span class="nb" style="width:40px;height:40px;font-size:22px;background:#CEEB13;color:#0B0C0D;vertical-align:middle;margin-right:16px;position:relative;top:-3px">2</span>What Is <span class="u">Reinforcement Learning</span>?</h2>
+  <div class="bd">
+  <div class="cv" style="height:430px">
+    <div class="card neo" style="left:0;top:10px;width:470px;height:410px" data-step="1">
+      <div class="band"><span>Example: a robot in a maze</span></div>
+      <div class="cbody" style="align-items:center;justify-content:center">
+      <svg class="maze" width="412" height="340" viewBox="52 6 356 294">
+        <rect class="cell" x="65" y="17" width="78" height="78" rx="10"/><rect class="cell" x="149" y="17" width="78" height="78" rx="10"/><rect class="cell" x="233" y="17" width="78" height="78" rx="10"/><rect class="cell" x="317" y="17" width="78" height="78" rx="10"/><rect class="cell" x="65" y="101" width="78" height="78" rx="10"/><rect class="cell" x="149" y="101" width="78" height="78" rx="10"/><rect class="cell" x="233" y="101" width="78" height="78" rx="10"/><rect class="cell" x="317" y="101" width="78" height="78" rx="10"/><rect class="cell" x="65" y="185" width="78" height="78" rx="10"/><rect class="cell" x="149" y="185" width="78" height="78" rx="10"/><rect class="cell" x="233" y="185" width="78" height="78" rx="10"/><rect class="cell" x="317" y="185" width="78" height="78" rx="10"/>
+        <circle cx="272" cy="140" r="25" fill="#050607" stroke="#FF74A8" stroke-width="2.5"/>
+        <path d="M346 34 V80" stroke="#fff" stroke-width="3" stroke-linecap="round"/><path d="M346 34 L374 45 L346 56 z" fill="#CEEB13"/>
+        <g class="minus"><circle cx="304" cy="110" r="17" fill="#FF74A8"/><text x="304" y="115" text-anchor="middle" font-size="14" fill="#0B0C0D">&#8722;1</text></g>
+        <g class="plus"><circle cx="386" cy="30" r="17" fill="#CEEB13"/><text x="386" y="35" text-anchor="middle" font-size="14" fill="#0B0C0D">+1</text></g>
+        <g transform="translate(104,227)"><g class="bot">
+          <path d="M0 -17 V-27" stroke="#5CB8FF" stroke-width="3" stroke-linecap="round"/><circle cx="0" cy="-29" r="3.5" fill="#5CB8FF"/>
+          <rect x="-21" y="-17" width="42" height="34" rx="9" fill="#5CB8FF"/>
+          <circle cx="-8" cy="-3" r="4.2" fill="#0B0C0D"/><circle cx="8" cy="-3" r="4.2" fill="#0B0C0D"/>
+          <path d="M-7 8 H7" stroke="#0B0C0D" stroke-width="2.5" stroke-linecap="round"/>
+        </g></g>
+        <text class="t1" x="65" y="294" font-size="13" fill="#D2D4D6">TRY 1</text>
+        <text class="t2" x="65" y="294" font-size="13" fill="#D2D4D6">TRY 2</text>
+      </svg>
+      </div>
+    </div>
+    <svg class="wires" viewBox="0 0 1152 430">
+      <path class="w sm cb" d="M1012 74 H1056 V356 H1016" data-step="4"/>
+      <path class="w sm ce" d="M698 356 H654 V74 H694" data-step="5"/>
+    </svg>
+    <div class="card neo agt rise" style="left:700px;top:10px;width:310px;height:128px" data-step="2">
+      <div class="band"><span>Agent</span></div>
+      <div class="cbody"><div class="ct" style="font-size:22px">The Robot</div><div class="cd" style="font-size:15.5px">learns by trial and error</div></div>
+    </div>
+    <div class="card neo en rise" style="left:700px;top:292px;width:310px;height:128px" data-step="3">
+      <div class="band"><span>Environment</span></div>
+      <div class="cbody"><div class="ct" style="font-size:22px">The Maze</div><div class="cd" style="font-size:15.5px">everything around the robot</div></div>
+    </div>
+    <div class="lbl ca" style="left:1068px;top:190px;width:150px" data-step="4"><b>ACTION</b><span>a move</span></div>
+    <div class="lbl r ce" style="left:404px;top:150px;width:240px" data-step="5"><b>STATE</b><span>where it is now</span></div>
+    <div class="lbl r y" style="left:404px;top:238px;width:240px" data-step="5"><b>REWARD</b><span>+1 at the flag</span></div>
+  </div>
+  <div class="say" data-step="6">Nobody shows it the right move. It tries, sees the reward, and <b>adjusts</b>.</div>
+  </div>
+  <div class="nsrc">Way number 2 from the pipeline slide. The maze plays by itself: on the first try the robot walks into the hole and gets minus 1, on the second it reaches the flag and gets plus 1. 1: the example. 2: the agent is the thing that learns, here the robot. 3: the environment is everything else, here the maze. 4: an action is what the agent does, one move. 5: the environment answers with a new state, where the robot is now, and a reward. 6: the key difference from supervised fine-tuning: nobody writes down the right answer. The agent tries, gets a number back, and adjusts. Keep the picture on the right in mind, the next slide is the same picture with new labels.</div>
+</section>
+
+<!-- THE SAME LOOP FOR AN LLM -->
+<section class="slide">
+  <h2 class="t">Reinforcement Learning For A <span class="u">Language Model</span></h2>
+  <div class="bd">
+  <div class="cv" style="height:430px">
+    <!-- the same loop as the robot slide, with every block empty on arrival. Each click fills
+         in one language-model term on the right and the matching piece of the example on the left. -->
+    <div class="card neo" style="left:0;top:10px;width:470px;height:410px">
+      <div class="band"><span>Example: a model answering a question</span></div>
+      <div class="cbody" style="padding:18px 20px">
+        <div class="row ac" style="gap:10px" data-dim="6">
+          <div class="ex p" style="margin-top:0;font-size:16px;flex:1" data-step="1"><small>Prompt</small>What is 24 + 48?</div>
+          <span data-step="1"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span>
+          <span class="llm" data-step="1">LLM</span>
+        </div>
+        <div class="trygrid hlbox" data-cur="6">
+          <span></span><span><b style="color:#5CB8FF" data-only="2">first token</b><b style="color:#5CB8FF" data-only="3-6">full answer</b></span><span></span><b style="color:#FFB534" data-step="4">verifier</b><span></span><b style="color:var(--accent)" data-step="4">reward</b>
+          <em data-step="2">try 1</em><div class="toks"><span class="tk2" data-step="2">6</span><span class="tk2" data-step="3">2</span></div><span data-step="4"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="chk" data-step="4">62 = 72 ?</span><span data-step="4"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="rw zero" data-step="4">0</span>
+          <em data-step="5">try 2</em><div class="toks" data-step="5"><span class="tk2">7</span><span class="tk2">2</span></div><span data-step="5"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="chk" data-step="5">72 = 72 ?</span><span data-step="5"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="rw win" data-step="5">+1</span>
+          <em data-step="5">try 3</em><div class="toks" data-step="5"><span class="tk2">8</span><span class="tk2">2</span></div><span data-step="5"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="chk" data-step="5">82 = 72 ?</span><span data-step="5"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="rw zero" data-step="5">0</span>
+        </div>
+        <div class="vnote lft rise" data-step="6" style="margin-top:auto;margin-bottom:-8px;padding:9px 12px"><div class="row"><b>These are also called rollouts</b></div></div>
+      </div>
+    </div>
+    <svg class="wires" viewBox="0 0 1152 430" data-dim="6">
+      <path class="w sm cb" d="M1012 74 H1056 V356 H1016"/>
+      <path class="w sm ce" d="M698 356 H654 V74 H694"/>
+    </svg>
+    <div class="card neo agt" style="left:700px;top:10px;width:310px;height:128px" data-dim="6">
+      <div class="band"><span>Agent</span></div>
+      <div class="cbody"><div class="ct" style="font-size:22px" data-step="1">The LLM</div><div class="cd" style="font-size:15.5px" data-step="1">the model we are training</div></div>
+    </div>
+    <div class="card neo en" style="left:700px;top:292px;width:310px;height:128px" data-dim="6">
+      <div class="band"><span>Environment</span></div>
+      <div class="cbody" style="padding-top:10px">
+        <div class="ct" style="font-size:18.5px;line-height:1.24;color:var(--accent)" data-step="3">Prompt</div>
+        <div class="ct" style="font-size:18.5px;line-height:1.24;margin-top:2px" data-step="3"><span>+ <span style="color:#5CB8FF">Generated Text So Far</span></span></div>
+        <div class="ct" style="font-size:18.5px;line-height:1.24;margin-top:2px" data-step="4"><span>+ <span style="color:#FFB534">Verifier</span></span></div>
+      </div>
+    </div>
+    <div class="lbl ca" style="left:1068px;top:190px;width:150px" data-dim="6"><b>ACTION</b><span data-step="2">the next token</span></div>
+    <div class="lbl r ce" style="left:404px;top:150px;width:240px" data-dim="6"><b>STATE</b><span style="font-size:17px" data-step="3">prompt + text so far</span></div>
+    <div class="lbl r y" style="left:404px;top:238px;width:240px" data-dim="6"><b>REWARD</b><span data-step="4">+1 if correct</span><span style="font-size:13.5px;font-weight:400" data-step="4">only after the full answer</span></div>
+  </div>
+  <div class="say" data-step="5" data-dim="6">The reward comes <b>once, for the whole answer</b>, not after every token.</div>
+  </div>
+  <div class="nsrc">This is the same loop as the robot slide, with every block empty. Each click fills in one term for a language model and adds the matching piece to the example on the left. 1: the agent is the LLM, the model we are training. In RL terms the model is the policy: given the text, it gives a probability to every token in its vocabulary. The question and the model appear in the example. 2: an action is one token, sampled from those probabilities. In try 1 the first token is 6. Pause here: one action is one token, not one answer. 3: the environment appends that token to the text. The state is what the model reads before it picks again: the prompt plus the text generated so far. The loop turns once more, the second token is 2, and that is how the full answer, 62, gets built. 4: when the model emits its stop token the answer is complete, and only then the verifier, the last part of the environment, compares it with the known answer, 72. The reward is plus 1 if they match and 0 if not. There was no reward after the 6 and none after the 2. 5: try 2 and try 3 are two more independent samples from the same model on the same prompt. They differ only because sampling is random, and they earn different rewards: plus 1 and 0. The line at the bottom arrives here: the reward comes once, for the whole answer. 6: everything except the tries dims. Each try, one complete answer, is called a rollout. That word comes back for the rest of the talk. This is also why the examples are now math: the answer has to be verifiable by a program.</div>
+</section>
+
+<!-- BRIDGE INTO ONE ROLLOUT -->
+<section class="slide">
+  <div class="bd">
+    <!-- the tries start where slide 9 left them, glide to the middle, then the question arrives -->
+    <div class="mv" style="--tx:-287.75px;--ty:72.2px"><div class="recap">
+      <div class="rtag" style="margin:0 0 6px"><b>Rollouts</b></div>
+      <div class="trygrid" style="margin-top:0;width:426px;outline:2px solid var(--accent);outline-offset:8px;border-radius:6px">
+        <span></span><span><b style="color:#5CB8FF">full answer</b></span><span></span><b style="color:#FFB534">verifier</b><span></span><b style="color:var(--accent)">reward</b>
+        <em>try 1</em><div class="toks"><span class="tk2">6</span><span class="tk2">2</span></div><span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="chk">62 = 72 ?</span><span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="rw zero">0</span>
+        <em>try 2</em><div class="toks"><span class="tk2">7</span><span class="tk2">2</span></div><span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="chk">72 = 72 ?</span><span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="rw win">+1</span>
+        <em>try 3</em><div class="toks"><span class="tk2">8</span><span class="tk2">2</span></div><span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="chk">82 = 72 ?</span><span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="rw zero">0</span>
+      </div>
+    </div></div>
+    <div class="line1 lat" style="font-size:34px;margin-top:64px">What happens inside <span style="color:var(--accent)">one rollout</span>, and how do we calculate its <span style="color:var(--accent)">reward</span>?</div>
+  </div>
+  <div class="nsrc">A breather. The three tries from the last slide, the rollouts, move to the middle and the question appears. Two questions for the next slide: what happens inside one of them, and where does its reward come from. We open try 2.</div>
+</section>
+
+<!-- ROLLOUT -->
+<section class="slide">
+  <h2 class="t">A <span class="u">Rollout</span>, Token By Token</h2>
+  <div class="bd">
+  <div class="cv" style="height:356px">
+    <!-- try 2 from slide 9, opened up. Row 1 is built one piece per click: state, agent,
+         probabilities, action. Then the drawn token flies into the next row's state. The
+         verifier only appears after the stop token. -->
+    <div class="card neo" style="left:0;top:0;width:926px;height:356px" data-dim="9">
+      <div class="band"><span>One rollout, one token at a time</span></div>
+      <div class="cbody" style="padding:16px 22px;justify-content:center">
+        <div class="rgrid">
+          <span></span><b style="color:#FFB534" data-step="1">state</b><span></span><b style="color:#5CB8FF" data-step="2">agent</b><span></span><b style="color:var(--muted)" data-step="3">probability of each next token</b><span></span><b style="color:#5CB8FF" data-step="4">action</b>
+          <em data-step="4">token 1</em><div class="stt"><span class="pmt" data-step="1">What is 24 + 48?</span></div><span data-step="2"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="llm" data-step="2">LLM</span><span data-step="3"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><div class="pst" data-step="3"><div class="sg" style="width:186px" data-cur="4-9"><small>0.62</small><b>7</b><i></i></div><div class="sg" style="width:63px"><small>0.21</small><b>6</b><i></i></div><div class="sg" style="width:27px"><small>0.09</small><b>8</b><i></i></div><div class="sg" style="width:24px"><small></small><b>&hellip;</b><i></i></div></div><span data-step="4"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="tk2" id="ra1" data-step="4">7</span>
+          <em data-step="6">token 2</em><div class="stt"><span class="pmt" data-step="5">What is 24 + 48?</span><span class="tk2 fly" id="rf2" data-step="5" style="--dx:581px;--dy:-90px">7</span></div><span data-step="6"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="llm" data-step="6">LLM</span><span data-step="6"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><div class="pst" data-step="6"><div class="sg on" style="width:213px"><small>0.71</small><b>2</b><i></i></div><div class="sg" style="width:36px"><small>0.12</small><b>3</b><i></i></div><div class="sg" style="width:27px"><small>0.09</small><b>0</b><i></i></div><div class="sg" style="width:24px"><small></small><b>&hellip;</b><i></i></div></div><span data-step="6"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="tk2" id="ra2" data-step="6">2</span>
+          <em data-step="7" style="transition-delay:1.6s">token 3</em><div class="stt"><span class="pmt" data-step="7">What is 24 + 48?</span><span class="tk2" data-step="7">7</span><span class="tk2 fly" id="rf3" data-step="7" style="--dx:531px;--dy:-90px">2</span></div><span data-step="7" style="transition-delay:1.0s"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="llm" data-step="7" style="transition-delay:1.0s">LLM</span><span data-step="7" style="transition-delay:1.3s"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><div class="pst" data-step="7" style="transition-delay:1.3s"><div class="sg on" style="width:279px"><small>0.93</small><b>stop</b><i></i></div><div class="sg" style="width:21px"><small></small><b>&hellip;</b><i></i></div></div><span data-step="7" style="transition-delay:1.6s"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="endw" data-step="7" style="transition-delay:1.6s"><span class="tk2 end">stop</span><i>end of answer</i></span>
+        </div>
+      </div>
+    </div>
+    <div class="card neo en rise" style="left:948px;top:0;width:204px;height:356px" data-step="8" data-cur="9">
+      <div class="band"><span>Verifier</span></div>
+      <div class="cbody vcol">
+        <b style="color:#5CB8FF">full answer</b>
+        <div class="toks"><span class="tk2">7</span><span class="tk2">2</span></div>
+        <svg class="ar" width="10" height="18" viewBox="0 0 10 18"><path d="M5 1 V15.5 M1.5 11.5 L5 15.5 L8.5 11.5"/></svg>
+        <span class="chk">72 = 72 ?</span>
+        <svg class="ar" width="10" height="18" viewBox="0 0 10 18"><path d="M5 1 V15.5 M1.5 11.5 L5 15.5 L8.5 11.5"/></svg>
+        <b style="color:var(--accent)">reward</b>
+        <span class="rw win">+1</span>
+      </div>
+    </div>
+  </div>
+  <div class="vnote rise" data-step="9">
+    <div class="row"><b>The verifier is ordinary code</b></div>
+    <span>It needs answers that are right or wrong, not a matter of taste.</span>
+  </div>
+  </div>
+  <div class="nsrc">We are now inside one single rollout, try 2 from the last slide. The first row is built one piece per click, with the same words as the loop. 1: the state is the prompt. 2: the agent is the LLM. It reads the state. 3: it gives a probability to every token in its vocabulary. The bar shows the three most likely ones and lumps the rest together. 4: one token is drawn at random according to those probabilities. Here it is 7. That is the action, and that is token 1. 5: the 7 moves into the state. The state is now the prompt plus 7. 6: the LLM runs again on the longer text and draws 2. That is token 2. 7: the same thing once more. The 2 joins the state, and this time the model draws its stop token, also called the end-of-sequence token. It means the answer is finished. 8: only now does the verifier see anything. It compares the full answer, 72, with the known answer and gives the reward, plus 1. 9: the verifier is ordinary, deterministic code: the same answer always gets the same reward. That only works for tasks where an answer is right or wrong, such as math or code that must pass tests. It does not work for answers that are a matter of taste. We write one in the notebook. Two things to plant for later: each row is one full pass through the model, so a long answer costs many passes, and the probability of every token that was drawn is saved, because training uses it. Every token is drawn at random, which is why the three tries on the earlier slide ended in different answers. The probabilities on this slide are illustrative, not measured from the model.</div>
+</section>
+
+<!-- WHERE THE REWARD COMES FROM -->
+<section class="slide">
+  <h2 class="t">Where The <span class="u">Reward</span> Comes From</h2>
+  <div class="bd">
+  <div class="cv" style="height:316px">
+    <!-- the two cards are built the same way on purpose: prompt, answer, the thing that
+         scores it, reward. Only the scorer differs: a function on the left, a model that
+         learned people's taste on the right. -->
+    <div class="card neo en rise" style="left:0;top:0;width:564px;height:316px" data-step="1" data-cur="5">
+      <div class="band"><span>The answer is right or wrong</span></div>
+      <div class="cbody" style="padding:16px 20px">
+        <div class="vgrid">
+          <b style="color:var(--accent)">prompt</b><span></span><b style="color:#5CB8FF">answer</b><span></span><b style="color:#FFB534">verifier</b><span></span><b style="color:var(--accent)">reward</b>
+          <span class="pmt" style="padding:0 10px">What is 24 + 48?</span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><div class="toks"><span class="tk2">7</span><span class="tk2">2</span></div><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><span class="chk">72 = 72 ?</span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><span class="rw win">+1</span>
+        </div>
+        <b class="vh" style="color:#FFB534">the verifier is this function</b>
+<pre class="code" style="margin:0;padding:10px 0"><span class="l"><span class="kw">def</span> <span class="fn">grade</span>(answer: <span class="fn">str</span>, expected: <span class="fn">str</span>) -> <span class="fn">float</span>:</span><span class="l">    <span class="kw">return</span> <span class="nu">1.0</span> <span class="kw">if</span> answer == expected <span class="kw">else</span> <span class="nu">0.0</span></span></pre>
+        <div class="nmrow" data-step="4"><b>RLVR</b><span>RL with verifiable rewards</span></div>
+      </div>
+    </div>
+    <div class="card neo c2 rise" style="left:588px;top:0;width:564px;height:316px" data-step="2" data-dim="5">
+      <div class="band"><span>The answer is a matter of taste</span></div>
+      <div class="cbody" style="padding:16px 20px">
+        <div class="vgrid">
+          <b style="color:var(--accent)">prompt</b><span></span><b style="color:#5CB8FF">answer</b><span></span><b style="color:#3DEBA6" data-step="3">reward model</b><span></span><b style="color:var(--accent)" data-step="3">reward</b>
+          <span class="pmt" style="padding:0 10px">Tell me a joke.</span><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg><span class="txt"><i></i><i></i><i></i></span><span data-step="3"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="rmod" data-step="3"><svg class="nnet" width="86" height="40" viewBox="0 0 72 34"><g class="e"><path d="M9 7 L36 4"/><path d="M9 7 L36 13"/><path d="M9 7 L36 21"/><path d="M9 7 L36 30"/><path d="M9 17 L36 4"/><path d="M9 17 L36 13"/><path d="M9 17 L36 21"/><path d="M9 17 L36 30"/><path d="M9 27 L36 4"/><path d="M9 27 L36 13"/><path d="M9 27 L36 21"/><path d="M9 27 L36 30"/><path d="M36 4 L63 11"/><path d="M36 4 L63 23"/><path d="M36 13 L63 11"/><path d="M36 13 L63 23"/><path d="M36 21 L63 11"/><path d="M36 21 L63 23"/><path d="M36 30 L63 11"/><path d="M36 30 L63 23"/></g><g><circle cx="9" cy="7" r="3.3"/><circle cx="9" cy="17" r="3.3"/><circle cx="9" cy="27" r="3.3"/><circle cx="36" cy="4" r="3.3"/><circle cx="36" cy="13" r="3.3"/><circle cx="36" cy="21" r="3.3"/><circle cx="36" cy="30" r="3.3"/><circle cx="63" cy="11" r="3.3"/><circle cx="63" cy="23" r="3.3"/></g></svg></span><span data-step="3"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="rw win" data-step="3">0.8</span>
+        </div>
+        <b class="vh" style="color:#3DEBA6" data-step="3">people pick the better answer, a model learns their taste</b>
+        <div class="tbox" data-step="3">
+          <span class="pr"><i>A</i><i class="ok">B</i></span>
+          <span class="pr"><i class="ok">A</i><i>B</i></span>
+          <span class="pr"><i>A</i><i class="ok">B</i></span>
+          <em>&hellip;</em>
+          <svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg>
+          <span class="rmod"><svg class="nnet" width="86" height="40" viewBox="0 0 72 34"><g class="e"><path d="M9 7 L36 4"/><path d="M9 7 L36 13"/><path d="M9 7 L36 21"/><path d="M9 7 L36 30"/><path d="M9 17 L36 4"/><path d="M9 17 L36 13"/><path d="M9 17 L36 21"/><path d="M9 17 L36 30"/><path d="M9 27 L36 4"/><path d="M9 27 L36 13"/><path d="M9 27 L36 21"/><path d="M9 27 L36 30"/><path d="M36 4 L63 11"/><path d="M36 4 L63 23"/><path d="M36 13 L63 11"/><path d="M36 13 L63 23"/><path d="M36 21 L63 11"/><path d="M36 21 L63 23"/><path d="M36 30 L63 11"/><path d="M36 30 L63 23"/></g><g><circle cx="9" cy="7" r="3.3"/><circle cx="9" cy="17" r="3.3"/><circle cx="9" cy="27" r="3.3"/><circle cx="36" cy="4" r="3.3"/><circle cx="36" cy="13" r="3.3"/><circle cx="36" cy="21" r="3.3"/><circle cx="36" cy="30" r="3.3"/><circle cx="63" cy="11" r="3.3"/><circle cx="63" cy="23" r="3.3"/></g></svg></span>
+        </div>
+        <div class="nmrow" data-step="4"><b>RLHF</b><span>RL from human feedback</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="say" data-step="5">This is called <b>Reinforcement Learning With Verifiable Rewards</b> (RLVR).</div>
+  </div>
+  <div class="nsrc">The last slide ended on the verifier: ordinary code, which needs answers that are right or wrong. This slide puts that next to the other case. The two cards are built the same way on purpose: prompt, answer, the thing that scores it, reward. 1: the case we have been using. The answer is right or wrong, so a function can score it. This is the whole verifier for our example, two lines. The one in the notebook is a few lines longer because it first pulls the final number out of the response. 2: now a prompt with no right answer. Nobody can write a function that returns 1 for a funny joke. 3: so people do the judging. They are shown two answers and pick the better one, thousands of times, and a second model, the reward model, is trained to score the way they chose. That model then gives the reward. 4: the names. Left: RL with verifiable rewards, RLVR. Say where it fits: math, or code that must pass tests. Right: RL from human feedback, RLHF. Say where it fits: tone, style, humor. RLHF is what the preference tuning stage on the pipeline slide usually means. 5: the left side has a name, reinforcement learning with verifiable rewards. It needs no human labels and no second model, only a function. The right side needs a whole extra neural network just to produce the reward. That is also the limit of the left side: it only works where an answer can be checked by a program. Today is the left side.</div>
+</section>
+
+<!-- AGENDA, item 3 next -->
+<section class="slide agenda" data-cur="3">
+  <div class="nsrc">Agenda. Click to tick the RL introduction and move to GRPO.</div>
+</section>
+
+<!-- BRIDGE INTO GRPO: the question, then the equation this section decodes -->
+<section class="slide">
+  <div class="bd">
+    <div class="line1" style="font-size:34px">We have rollouts and rewards. How does the model <span style="color:var(--accent)">learn</span> from them?</div>
+    <div class="meq" data-step="1">
+      <small>The GRPO loss</small>
+      <math display="block"><mrow><mi>L</mi><mo stretchy="false">(</mo><mi>&theta;</mi><mo stretchy="false">)</mo><mo>=</mo><mo>&minus;</mo><mfrac><mn>1</mn><mi>N</mi></mfrac><munderover><mo>&sum;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>G</mi></munderover><munderover><mo>&sum;</mo><mrow><mi>t</mi><mo>=</mo><mn>1</mn></mrow><msub><mi>T</mi><mi>i</mi></msub></munderover><mfrac><mrow><msub><mi>&pi;</mi><mi>&theta;</mi></msub><mo stretchy="false">(</mo><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mi>t</mi></mrow></msub><mo stretchy="false">|</mo><mi>x</mi><mo>,</mo><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mo lspace="0" rspace="0">&lt;</mo><mi>t</mi></mrow></msub><mo stretchy="false">)</mo></mrow><mrow><msub><mi>&pi;</mi><mtext>old</mtext></msub><mo stretchy="false">(</mo><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mi>t</mi></mrow></msub><mo stretchy="false">|</mo><mi>x</mi><mo>,</mo><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mo lspace="0" rspace="0">&lt;</mo><mi>t</mi></mrow></msub><mo stretchy="false">)</mo></mrow></mfrac><mo>&sdot;</mo><msub><mi>A</mi><mi>i</mi></msub></mrow></math>
+      <math display="block"><mrow><msub><mi>A</mi><mi>i</mi></msub><mo>=</mo><msub><mi>r</mi><mi>i</mi></msub><mo>&minus;</mo><mfrac><mn>1</mn><mi>G</mi></mfrac><munderover><mo>&sum;</mo><mrow><mi>j</mi><mo>=</mo><mn>1</mn></mrow><mi>G</mi></munderover><msub><mi>r</mi><mi>j</mi></msub></mrow></math>
+    </div>
+  </div>
+  <div class="nsrc">Ask the question, then click. This is the whole answer, and it is what the notebook computes. Do not explain it yet. Say only that by the end of this section every symbol in it will be a picture you have already seen: i counts the rollouts, t counts the tokens inside one rollout, r is the reward, A is the advantage, and the fraction is how much more likely the model now finds a token than when it wrote it. For questions: this is the importance-sampling form of GRPO, with no clipping and no KL term, which is the loss the notebook uses.</div>
+</section>
+
+<!-- GRPO as one picture: rollouts are rows of token blocks, everything else is one number per row -->
+<section class="slide">
+  <h2 class="t"><span class="u">GRPO</span>: <span class="tw" style="--c:#5CB8FF" data-cur="1-2">Group</span> <span class="tw" style="--c:#CEEB13" data-cur="3-4">Relative</span> <span class="tw" style="--c:#3DEBA6" data-cur="5-6">Policy Optimization</span></h2>
+  <div class="bd">
+  <div class="cv" style="height:384px">
+    <!-- a block is a token. Rows are rollouts (i), blocks along a row are tokens (t). The reward,
+         the average and the advantage are one number per row. On click 5 the advantage
+         sweeps back over every block of its own row. The four advantages sum to zero. -->
+    <svg class="wires" viewBox="0 0 1152 384">
+      <path class="w lo nm" d="M248 187 C 270 187, 264 100, 286 100" data-step="1"/>
+      <path class="w lo nm" d="M248 187 C 270 187, 264 158, 286 158" data-step="1"/>
+      <path class="w lo nm" d="M248 187 C 270 187, 264 216, 286 216" data-step="1"/>
+      <path class="w lo nm" d="M248 187 C 270 187, 264 274, 286 274" data-step="1"/>
+      <path class="w lo" d="M614 100 H744" data-step="2"/>
+      <path class="w lo" d="M824 100 H894" data-step="4"/>
+      <path class="w lo" d="M522 158 H744" data-step="2"/>
+      <path class="w lo" d="M824 158 H894" data-step="4"/>
+      <path class="w lo" d="M706 216 H744" data-step="2"/>
+      <path class="w lo" d="M824 216 H894" data-step="4"/>
+      <path class="w lo" d="M568 274 H744" data-step="2"/>
+      <path class="w lo" d="M824 274 H894" data-step="4"/>
+    </svg>
+    <div class="mh" style="left:142px;top:0;width:104px" data-step="1"><math><mi>x</mi></math><small>prompt</small></div>
+    <div class="mh" style="left:294px;top:0;width:72px" data-step="1"><math><mi>i</mi></math><small>rollout</small></div>
+    <div class="mh l" style="left:378px;top:0;width:316px" data-step="1"><span style="color:#5CB8FF"><math><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mi>t</mi></mrow></msub></math></span><small>tokens</small></div>
+    <div class="mh" style="left:734px;top:0;width:100px" data-step="2"><span style="color:var(--accent)"><math><msub><mi>r</mi><mi>i</mi></msub></math></span><small>reward</small></div>
+    <div class="mh" style="left:864px;top:0;width:170px" data-step="4"><math><mrow><msub><mi>A</mi><mi>i</mi></msub><mo>=</mo><msub><mi>r</mi><mi>i</mi></msub><mo>&minus;</mo><mover><mi>r</mi><mo>&macr;</mo></mover></mrow></math><small>advantage</small></div>
+    <span class="pmt abs" style="left:142px;top:165px;width:104px;height:44px;justify-content:center" data-step="1">prompt</span>
+    <em class="tl" style="left:294px;top:93px" data-step="1">rollout 1</em>
+    <div class="trow neg" style="left:378px;top:80px" data-step="1" data-cur="5-6"><span class="tkb" style="--k:4"></span><span class="tkb" style="--k:3"></span><span class="tkb" style="--k:2"></span><span class="tkb" style="--k:1"></span><span class="tkb" style="--k:0"></span></div>
+    <span class="rw zero abs" style="left:754px;top:78px;width:60px;height:44px" data-step="2">0</span>
+    <span class="adv neg abs" style="left:904px;top:78px;width:90px;height:44px" data-step="4">&minus;0.5</span>
+    <em class="tl" style="left:294px;top:151px" data-step="1">rollout 2</em>
+    <div class="trow pos" style="left:378px;top:138px" data-step="1" data-cur="5-6"><span class="tkb" style="--k:2"></span><span class="tkb" style="--k:1"></span><span class="tkb" style="--k:0"></span></div>
+    <span class="rw win abs" style="left:754px;top:136px;width:60px;height:44px" data-step="2">+1</span>
+    <span class="adv pos abs" style="left:904px;top:136px;width:90px;height:44px" data-step="4">+0.5</span>
+    <em class="tl" style="left:294px;top:209px" data-step="1">rollout 3</em>
+    <div class="trow neg" style="left:378px;top:196px" data-step="1" data-cur="5-6"><span class="tkb" style="--k:6"></span><span class="tkb" style="--k:5"></span><span class="tkb" style="--k:4"></span><span class="tkb" style="--k:3"></span><span class="tkb" style="--k:2"></span><span class="tkb" style="--k:1"></span><span class="tkb" style="--k:0"></span></div>
+    <span class="rw zero abs" style="left:754px;top:194px;width:60px;height:44px" data-step="2">0</span>
+    <span class="adv neg abs" style="left:904px;top:194px;width:90px;height:44px" data-step="4">&minus;0.5</span>
+    <em class="tl" style="left:294px;top:267px" data-step="1">rollout 4</em>
+    <div class="trow pos" style="left:378px;top:254px" data-step="1" data-cur="5-6"><span class="tkb" style="--k:3"></span><span class="tkb" style="--k:2"></span><span class="tkb" style="--k:1"></span><span class="tkb" style="--k:0"></span></div>
+    <span class="rw win abs" style="left:754px;top:252px;width:60px;height:44px" data-step="2">+1</span>
+    <span class="adv pos abs" style="left:904px;top:252px;width:90px;height:44px" data-step="4">+0.5</span>
+    <div class="avgline" style="left:746px;top:306px;width:76px" data-step="3"></div>
+    <div class="mh" style="left:684px;top:322px;width:60px;text-align:right" data-step="3"><math><mrow><mover><mi>r</mi><mo>&macr;</mo></mover><mo>=</mo></mrow></math></div>
+    <span class="avg abs" style="left:754px;top:318px;width:60px;height:44px" data-step="3">0.5</span>
+    <small class="cap2" style="left:734px;top:368px;width:100px" data-step="3">average</small>
+    <div class="mh" style="left:864px;top:322px;width:170px" data-step="4"><math><mrow><mo>&sum;</mo><msub><mi>A</mi><mi>i</mi></msub><mo>=</mo><mn>0</mn></mrow></math></div>
+    <div class="lgd" style="left:378px;top:326px" data-step="5"><span class="tkb up"></span>more likely<span class="tkb dnn" style="margin-left:18px"></span>less likely</div>
+  </div>
+  <div class="say" style="margin-top:14px" data-step="6">One advantage per rollout, shared by <b>every token</b> in it.</div>
+  </div>
+  <div class="nsrc">The title is the outline: the word being explained lights up. A block is one token. We stop looking at what the tokens say. 1: Group. One prompt, four rollouts. Each row is one complete answer and the rows have different lengths. The letter i counts the rollouts and t counts the tokens inside one rollout. 2: each rollout gets one reward, and the arrow starts after its last token. There is no number on any single token. Here two rollouts were right and two were wrong. 3: Relative. Average the four rewards: 0.5. 4: subtract that average from each reward. That is the advantage. Plus 0.5 for the two that beat the average, minus 0.5 for the two that did not. Add them up and you get zero, always, because of the subtraction. 5: Policy optimization. The advantage of a rollout is attached to every token of that rollout, and only that rollout. Training then makes every yellow token a little more likely and every pink token a little less likely. 6: the one thing to remember. The reward and the advantage are per rollout. The update is per token. For questions: with all four rewards equal, every advantage is zero and that group teaches nothing. The notebook drops such groups. The notebook uses groups of 8.</div>
+</section>
+
+<!-- ONE TOKEN: its share of the loss, and which way training moves its probability -->
+<section class="slide">
+  <h2 class="t">What One <span class="u">Token</span> Adds To The Loss</h2>
+  <div class="bd">
+  <div class="cv" style="height:340px">
+    <!-- two tokens from the previous picture, in rollout order: a pink one from rollout 1, a
+         yellow one from rollout 2. The bar is the token's probability: the white notch is where
+         it was when written, the fill is now. "lower" refers to the share of the loss. -->
+    <div class="mh" style="left:40px;top:14px;width:204px" data-step="1"><span style="color:var(--accent)"><math><msub><mi>A</mi><mi>i</mi></msub></math></span><small>advantage of its rollout</small></div>
+    <div class="mh" style="left:300px;top:14px;width:360px" data-step="1"><span style="color:#5CB8FF"><math><mrow><msub><mi>&pi;</mi><mtext>old</mtext></msub><mo>&rarr;</mo><msub><mi>&pi;</mi><mi>&theta;</mi></msub></mrow></math></span><small>probability of this token, when written and now</small></div>
+    <div class="mh" style="left:700px;top:0;width:150px" data-step="1"><span style="color:#5CB8FF"><math displaystyle="true"><mfrac><msub><mi>&pi;</mi><mi>&theta;</mi></msub><msub><mi>&pi;</mi><mtext>old</mtext></msub></mfrac></math></span><small>ratio</small></div>
+    <div class="mh" style="left:900px;top:0;width:250px" data-step="1"><math displaystyle="true"><mrow><mo>&minus;</mo><mfrac><msub><mi>&pi;</mi><mi>&theta;</mi></msub><msub><mi>&pi;</mi><mtext>old</mtext></msub></mfrac><mo>&sdot;</mo><msub><mi>A</mi><mi>i</mi></msub></mrow></math><small>its share of the loss</small></div>
+    <span class="tkb dnn abs" style="left:70px;top:130px" data-step="1"></span>
+    <span class="adv neg abs" style="left:124px;top:128px;width:90px;height:44px" data-step="1">&minus;0.5</span>
+    <small class="cap2" style="left:40px;top:182px;width:204px" data-step="1">a token from rollout 1</small>
+    <div class="pbar neg" style="left:300px;top:141px;--b:21;--a:14" data-step="1" data-cur="2-5">
+      <i class="fill"></i><i class="nt"></i>
+      <span class="nl"><b>0.21</b> when written</span>
+      <span class="al" data-step="2"><b>0.14</b> now</span>
+    </div>
+    <div class="num2" style="left:742px;top:136px" data-step="1">1.00<span data-step="2"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span data-step="2">0.67</span></div>
+    <div class="num2" style="left:916px;top:136px" data-step="1">+0.50<span data-step="2"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="lo" data-step="2">+0.33<small>lower</small></span></div>
+    <span class="tkb up abs" style="left:70px;top:252px" data-step="3"></span>
+    <span class="adv pos abs" style="left:124px;top:250px;width:90px;height:44px" data-step="3">+0.5</span>
+    <small class="cap2" style="left:40px;top:304px;width:204px" data-step="3">a token from rollout 2</small>
+    <div class="pbar pos" style="left:300px;top:263px;--b:62;--a:72" data-step="3" data-cur="4-5">
+      <i class="fill"></i><i class="nt"></i>
+      <span class="nl"><b>0.62</b> when written</span>
+      <span class="al" data-step="4"><b>0.72</b> now</span>
+    </div>
+    <div class="num2" style="left:742px;top:258px" data-step="3">1.00<span data-step="4"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span data-step="4">1.16</span></div>
+    <div class="num2" style="left:916px;top:258px" data-step="3">&minus;0.50<span data-step="4"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="lo" data-step="4">&minus;0.58<small>lower</small></span></div>
+  </div>
+  <div class="say" data-step="5">To lower the loss, the model makes pink tokens less likely and yellow tokens <b>more likely</b>.</div>
+  </div>
+  <div class="nsrc">We zoom into one block of the last picture. Every token adds one small piece to the loss: minus its ratio times its rollout's advantage. Two probabilities are involved, for the same token. Pi old is what the model gave the token at the moment it wrote it, during the rollout. It was recorded then and never changes. Pi theta is what the model being trained gives that same token now. To get it, the trainer reads the prompt and the finished answer again and looks up, at each answer position, the probability of the token that was actually written. 1: a pink token, from rollout 1, advantage minus 0.5. It was written with probability 0.21. No weights have changed yet, so now is still 0.21, the ratio is exactly 1, and its share of the loss is plus 0.50. 2: training can only change one thing, the probability the model gives this token now. Shrink it to 0.14, the ratio falls to 0.67 and the share falls to plus 0.33. The word lower is about the loss. 3: a yellow token, from rollout 2, advantage plus 0.5, written with probability 0.62. Ratio 1, share minus 0.50. 4: here lowering the loss means the opposite move. Push the probability up to 0.72, the ratio rises to 1.16 and the share drops to minus 0.58. The probability went up and the loss still went down. 5: so one rule, lower the loss, pushes bad tokens down and good tokens up. Nobody told the model which tokens were right. The sign of the advantage did. For questions: the ratio is always 1 when a step begins, because the rollouts were written by the same weights that are about to be trained. Its value is 1 but its slope is not zero, and the slope is what moves the weights. After the update the notebook does not score these tokens again. It writes fresh rollouts with the new weights, and for those the ratio starts at 1 again. The ratio only leaves 1 if the same rollouts are trained on more than once. The probabilities here are illustrative, and one real step moves them far less.</div>
+</section>
+
+<!-- THE LOSS, DECODED: the slide 14 equation, one term per click, against the slide 15 picture -->
+<section class="slide">
+  <h2 class="t">The <span class="u">Loss</span>, Decoded</h2>
+  <div class="bd">
+    <div class="dq">
+      <span><math displaystyle="true"><mrow><mi>L</mi><mo stretchy="false">(</mo><mi>&theta;</mi><mo stretchy="false">)</mo><mo>=</mo></mrow></math></span>
+      <span data-hl="5"><math displaystyle="true"><mrow><mo>&minus;</mo><mfrac><mn>1</mn><mi>N</mi></mfrac></mrow></math></span>
+      <span data-hl="4"><math displaystyle="true"><munderover><mo>&sum;</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>G</mi></munderover></math></span>
+      <span data-hl="3"><math displaystyle="true"><munderover><mo>&sum;</mo><mrow><mi>t</mi><mo>=</mo><mn>1</mn></mrow><msub><mi>T</mi><mi>i</mi></msub></munderover></math></span>
+      <span data-hl="2" style="color:#5CB8FF"><math displaystyle="true"><mfrac><mrow><msub><mi>&pi;</mi><mi>&theta;</mi></msub><mo stretchy="false">(</mo><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mi>t</mi></mrow></msub><mo stretchy="false">|</mo><mi>x</mi><mo>,</mo><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mo lspace="0" rspace="0">&lt;</mo><mi>t</mi></mrow></msub><mo stretchy="false">)</mo></mrow><mrow><msub><mi>&pi;</mi><mtext>old</mtext></msub><mo stretchy="false">(</mo><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mi>t</mi></mrow></msub><mo stretchy="false">|</mo><mi>x</mi><mo>,</mo><msub><mi>y</mi><mrow><mi>i</mi><mo>,</mo><mo lspace="0" rspace="0">&lt;</mo><mi>t</mi></mrow></msub><mo stretchy="false">)</mo></mrow></mfrac></math></span>
+      <span data-hl="1" style="color:var(--accent)"><math displaystyle="true"><mrow><mo>&sdot;</mo><msub><mi>A</mi><mi>i</mi></msub></mrow></math></span>
+    </div>
+    <div class="exp" style="margin-top:22px">
+      <div data-only="1">The <b>advantage</b> of rollout i. Positive if it beat the group average, negative if not.</div>
+      <div data-only="2">For one token: how much more likely it is <b>now</b> than when it was written.</div>
+      <div data-only="3">Add that up over <b>every token</b> of the rollout. They all share its advantage.</div>
+      <div data-only="4">Then add up <b>all the rollouts</b> in the group.</div>
+      <div data-only="5">Divide by the number of tokens. The minus sign turns <b>more reward</b> into less loss.</div>
+      <div data-only="6">Lowering L makes the tokens of above-average rollouts <b>more likely</b>.</div>
+    </div>
+    <div class="dpic">
+      <em class="tl" style="left:0;top:13px">rollout 1</em>
+      <div class="trow cur neg" style="left:96px;top:5px"><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span></div>
+      <span class="adv neg abs" style="left:400px;top:5px" data-hl="1,4">&minus;0.5</span>
+      <em class="tl" style="left:0;top:53px">rollout 2</em>
+      <div class="trow cur pos" style="left:96px;top:45px"><span class="tkb" data-hl="2-5"></span><span class="tkb" data-hl="3-5"></span><span class="tkb" data-hl="3-5"></span></div>
+      <span class="adv pos abs" style="left:400px;top:45px" data-hl="1,3-4">+0.5</span>
+      <em class="tl" style="left:0;top:93px">rollout 3</em>
+      <div class="trow cur neg" style="left:96px;top:85px"><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span></div>
+      <span class="adv neg abs" style="left:400px;top:85px" data-hl="1,4">&minus;0.5</span>
+      <em class="tl" style="left:0;top:133px">rollout 4</em>
+      <div class="trow cur pos" style="left:96px;top:125px"><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span><span class="tkb" data-hl="4-5"></span></div>
+      <span class="adv pos abs" style="left:400px;top:125px" data-hl="1,4">+0.5</span>
+      <div class="ring" style="left:91px;top:40px;width:40px;height:40px" data-only="2"></div>
+      <div class="ring" style="left:91px;top:40px;width:110px;height:40px" data-only="3"></div>
+      <div class="ring" style="left:91px;top:0;width:250px;height:160px" data-only="4-5"></div>
+      <div class="note2" data-only="2"><math><msub><mi>y</mi><mrow><mn>2</mn><mo>,</mo><mn>1</mn></mrow></msub></math><small>one token</small></div>
+      <div class="note2" data-only="3"><math><mrow><msub><mi>T</mi><mn>2</mn></msub><mo>=</mo><mn>3</mn></mrow></math><small>tokens in rollout 2</small></div>
+      <div class="note2" data-only="4"><math><mrow><mi>G</mi><mo>=</mo><mn>4</mn></mrow></math><small>rollouts in the group</small></div>
+      <div class="note2" data-only="5"><math><mrow><mi>N</mi><mo>=</mo><mn>19</mn></mrow></math><small>tokens in total</small></div>
+    </div>
+  </div>
+  <div class="nsrc">This is the equation from the start of the section, and now every piece is something we have drawn. Read it from the right. 1: A is the advantage, one number per rollout: its reward minus the group average. 2: the fraction belongs to one token. On top, the probability the model gives that token now. Below, the probability it gave when it wrote it. 3: the inner sum runs along one row, over the tokens of one rollout. Every one of them is multiplied by the same advantage. Rollout 2 has 3 tokens. 4: the outer sum runs down the rows, over the rollouts in the group. Here 4. 5: divide by the total number of tokens, 19 here, so a longer batch does not mean a bigger step. The minus sign is there because training minimizes: we want more reward, so we minimize its negative. 6: the whole thing in words. That is all of GRPO as the notebook runs it. For questions: the paper adds a clip on the ratio and a KL term to keep the model close to a reference. The loss used today has neither. With several prompts in a batch there is one more sum over prompts, and the average is always taken inside a prompt's own group.</div>
+</section>
+
+<!-- AGENDA, item 4 next -->
+<section class="slide agenda" data-cur="4">
+  <div class="nsrc">Agenda. Click to tick GRPO and move to running it at scale.</div>
+</section>
+
+<!-- TWO WORKLOADS: one GRPO step drawn as a loop, then its two halves are named -->
+<section class="slide">
+  <h2 class="t">Every RL Step Is <span class="u">Two Workloads</span></h2>
+  <div class="bd">
+  <div class="cv" style="height:412px">
+    <!-- the same blocks as the GRPO picture. Left: the model writes rollouts, token by token.
+         Middle: rewards and advantages. Right: the advantages are pushed onto the tokens and
+         the weights move. The new weights go back to the left and the loop repeats. -->
+    <svg class="wires" viewBox="0 0 1152 412">
+      <path class="w sm" d="M344 171 H402" data-step="1"/>
+      <path class="w sm" d="M750 171 H808" data-step="1"/>
+      <path class="w sm" d="M982 54 V24 H170 V52" data-step="1"/>
+    </svg>
+    <small class="cap2" style="left:476px;top:4px;width:200px" data-step="1">new weights, then again</small>
+    <div class="card neo agt" style="left:0;top:56px;width:340px;height:230px" data-step="1" data-cur="2">
+      <div class="band"><span>Write The Rollouts</span></div>
+      <div class="cbody" style="padding:16px 18px;justify-content:center">
+        <div class="dpic" style="width:245px;margin:0 auto">
+          <div class="trow wr" style="left:0;top:5px"><span class="tkb" style="--j:0"></span><span class="tkb" style="--j:1"></span><span class="tkb" style="--j:2"></span><span class="tkb" style="--j:3"></span><span class="tkb" style="--j:4"></span></div>
+          <div class="trow wr" style="left:0;top:45px"><span class="tkb" style="--j:0"></span><span class="tkb" style="--j:1"></span><span class="tkb" style="--j:2"></span></div>
+          <div class="trow wr" style="left:0;top:85px"><span class="tkb" style="--j:0"></span><span class="tkb" style="--j:1"></span><span class="tkb" style="--j:2"></span><span class="tkb" style="--j:3"></span><span class="tkb" style="--j:4"></span><span class="tkb" style="--j:5"></span><span class="tkb" style="--j:6"></span></div>
+          <div class="trow wr" style="left:0;top:125px"><span class="tkb" style="--j:0"></span><span class="tkb" style="--j:1"></span><span class="tkb" style="--j:2"></span><span class="tkb" style="--j:3"></span></div>
+        </div>
+      </div>
+    </div>
+    <div class="card neo" style="left:406px;top:56px;width:340px;height:230px" data-step="1">
+      <div class="band"><span>Score Them</span></div>
+      <div class="cbody" style="padding:16px 18px;justify-content:center">
+        <div class="dpic" style="width:232px;margin:0 auto">
+          <span class="rw zero abs" style="left:36px;top:5px">0</span><span class="abs" style="left:92px;top:8px"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="adv neg abs" style="left:122px;top:5px">&minus;0.5</span>
+          <span class="rw win abs" style="left:36px;top:45px">+1</span><span class="abs" style="left:92px;top:48px"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="adv pos abs" style="left:122px;top:45px">+0.5</span>
+          <span class="rw zero abs" style="left:36px;top:85px">0</span><span class="abs" style="left:92px;top:88px"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="adv neg abs" style="left:122px;top:85px">&minus;0.5</span>
+          <span class="rw win abs" style="left:36px;top:125px">+1</span><span class="abs" style="left:92px;top:128px"><svg class="ar" width="18" height="10" viewBox="0 0 18 10"><path d="M1 5 H15.5 M11.5 1.5 L15.5 5 L11.5 8.5"/></svg></span><span class="adv pos abs" style="left:122px;top:125px">+0.5</span>
+        </div>
+      </div>
+    </div>
+    <div class="card neo c2" style="left:812px;top:56px;width:340px;height:230px" data-step="1" data-cur="3">
+      <div class="band"><span>Update The Weights</span></div>
+      <div class="cbody" style="padding:16px 18px;justify-content:center">
+        <div class="dpic" style="width:245px;margin:0 auto">
+          <div class="trow cur neg" style="left:0;top:5px"><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span></div>
+          <div class="trow cur pos" style="left:0;top:45px"><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span></div>
+          <div class="trow cur neg" style="left:0;top:85px"><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span></div>
+          <div class="trow cur pos" style="left:0;top:125px"><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span><span class="tkb"></span></div>
+        </div>
+      </div>
+    </div>
+    <div class="wk" style="left:-30px;top:300px;--wc:#5CB8FF" data-step="2">Inference<div class="fcs"><span>forward passes only</span><span>one pass per token</span><span>128 rollouts a step</span></div></div>
+    <div class="wk" style="left:782px;top:300px;--wc:#3DEBA6" data-step="3">Training<div class="fcs"><span>forward and backward</span><span>keeps gradients</span><span>1 update a step</span></div></div>
+  </div>
+  <div class="say" style="margin-top:10px" data-step="4">One model, used in two very different ways, <b>in every step</b>.</div>
+  </div>
+  <div class="nsrc">Back to the picture from the GRPO slide, now as a loop. 1: the model writes the rollouts, a function scores them and works out the advantages, the weights are updated, and the new weights go back to write the next rollouts. 2: the first box is inference. The model is only being run, one forward pass per token, for many prompts at once. In the notebook that is 16 problems times 8 rollouts, 128 rollouts in every step, up to 256 tokens each. 3: the last box is training. One batch, a forward and a backward pass, gradients and optimizer state held in memory. One update in every step. The middle box is ordinary code and costs almost nothing. 4: the point of this section. Reinforcement learning for a language model is not one workload. It is serving and training, taking turns, on the same model. They want different software and they stress the hardware differently.</div>
+</section>
+
+<!-- TWO STACKS: open-source engines each half is built on, and what has to sit between them -->
+<section class="slide">
+  <h2 class="t">Two Workloads, <span class="u">Two Stacks</span></h2>
+  <div class="bd">
+  <div class="cv" style="height:320px">
+    <!-- every logo is an engine that open-source RL post-training frameworks really run on.
+         The slide does not say which framework uses which. -->
+    <div class="card neo agt rise" style="left:0;top:0;width:360px;height:320px" data-step="1">
+      <div class="band"><span>Inference Engines</span></div>
+      <div class="cbody tall" style="padding:16px 20px">
+        <div class="ltile"><img src="img/logos/vllm.png" alt="vLLM"></div>
+        <div class="ltile"><img src="img/logos/sglang.svg" alt="SGLang"></div>
+        <div class="ltile"><img src="img/logos/huggingface.png" alt="Hugging Face"><small>Transformers</small></div>
+      </div>
+    </div>
+    <div class="card neo rise" style="left:384px;top:0;width:384px;height:320px" data-step="3">
+      <div class="band"><span>And The Glue Between Them</span></div>
+      <div class="cbody" style="padding:16px 20px;justify-content:center">
+        <div class="ltile" style="margin-top:0"><img src="img/logos/ray.png" alt="Ray" style="max-height:44px"></div>
+        <div class="gchips"><span>weight sync</span><span>request routing</span><span>rollout buffer</span><span>GPU scheduling</span><span>checkpoints</span><span>failure recovery</span></div>
+        <div class="flowr" style="margin-top:20px"><b>rollouts</b><i class="fa"></i></div>
+        <div class="flowr"><i class="fa lf"></i><b>new weights</b></div>
+      </div>
+    </div>
+    <div class="card neo c2 rise" style="left:792px;top:0;width:360px;height:320px" data-step="2">
+      <div class="band"><span>Training Engines</span></div>
+      <div class="cbody tall" style="padding:16px 20px">
+        <div class="ltile"><img src="img/logos/pytorch.svg" alt="PyTorch"><small>FSDP</small></div>
+        <div class="ltile tx"><b>Megatron-LM</b><small>NVIDIA</small></div>
+        <div class="ltile"><img src="img/logos/deepspeed.svg" alt="DeepSpeed" style="max-height:50px;max-width:190px"></div>
+      </div>
+    </div>
+  </div>
+  <div class="say" data-step="4">Build and operate all of this yourself, or use a <b>managed service</b>.</div>
+  </div>
+  <div class="nsrc">Each half has its own software. 1: inference engines. These are built to serve a model fast to many requests at once. 2: training engines. These are built to split one model across many GPUs and run forward and backward passes. Open-source RL frameworks pair one from the left with one from the right, and different frameworks make different choices. 3: and then the part nobody draws. Rollouts have to flow one way and fresh weights the other way, every step. Someone has to route requests, keep a buffer of rollouts, sync weights, schedule GPUs, checkpoint and recover from failures. 4: the choice. With a team of infrastructure engineers and researchers you can assemble this, tune it and keep it running. Without that team, a managed service does it for you and you keep the part that is yours: the data, the reward and the loop. That is the next slide.</div>
+</section>
+
+<!-- CRUSOE MANAGED RL: one training step as a block diagram. Left lane is the laptop, right lane is Crusoe -->
+<section class="slide">
+  <h2 class="t">GRPO On <span class="u">Crusoe Managed RL</span></h2>
+  <div class="bd">
+  <div class="cv" style="height:464px">
+    <!-- the slide arrives with both lanes empty (only the GPUs are there). Six rows then build,
+         read top to bottom like the notebook's loop. Left: only what really lives on the laptop.
+         Middle: one API call per row, one color, one width. The dashed blue pill is the only
+         thing that comes back with data in it. Right: the two services, the saved adapter and
+         the GPUs. The loss and the optimizer step both run on the right. The last click dims
+         everything except the datums box, which the next slide picks up. -->
+    <div class="card neo en" style="left:28px;top:0;width:304px;height:464px" data-dim="7"><div class="band" style="padding-left:46px"><span>Your Code, On Your Laptop</span></div></div>
+    <div class="card neo csoe" style="left:820px;top:0;width:332px;height:464px" data-dim="7"><div class="band" style="padding-left:46px"><span>Crusoe Managed RL</span></div></div>
+    <div class="bdg" style="left:-1px;top:-14px;--g:#FFB534" data-dim="7"><svg viewBox="0 0 24 24" fill="none" stroke="#FFB534" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><rect x="4" y="5" width="16" height="10.5" rx="1.5"/><path d="M2 19h20"/></svg></div>
+    <div class="bdg" style="left:791px;top:-14px;--g:#7799B6" data-dim="7"><span class="burst" style="width:30px;height:30px"></span></div>
+    <div class="apil" style="left:332px;top:8px;width:488px" data-dim="7">Tinker-compatible API</div>
+    <svg class="wires wz" viewBox="0 0 1152 464" data-dim="7">
+      <path class="w lo" d="M338 86 H812" data-step="1" data-cur="1"/>
+      <path class="w lo bk" d="M814 142 H340" data-step="2" data-cur="2"/>
+      <path class="w lo" d="M338 254 H812" data-step="4" data-cur="4"/>
+      <path class="w lo" d="M338 310 H812" data-step="5" data-cur="5"/>
+      <path class="w lo" d="M338 366 H812" data-step="6" data-cur="6"/>
+      <path class="w lo" d="M1046 228 V170" data-step="6" data-cur="6"/>
+    </svg>
+    <div class="cbx gp" style="left:866px;top:404px;width:268px;height:42px" data-dim="7"><b>GPUs</b><div class="row" style="gap:8px;margin-left:auto"><i class="gpu"></i><i class="gpu"></i><i class="gpu"></i><i class="gpu"></i></div></div>
+    <div class="lbx" style="left:46px;top:64px" data-step="1" data-dim="7"><small>your data</small><span class="pmt" style="height:26px;font-size:12px;padding:0 10px">prompts</span></div>
+    <div class="callx" style="left:361px;top:69px;width:430px" data-step="1" data-dim="7"><small>sampler</small><b>.sample()</b></div>
+    <div class="cbx" style="left:866px;top:62px;width:268px;height:104px;--g:#5CB8FF" data-step="1" data-dim="7"><div><small>inference</small><b>Sampler</b><span>writes the rollouts</span></div><div class="typ"><div><i style="--j:0"></i><i style="--j:1"></i><i style="--j:2"></i><i style="--j:3"></i><i style="--j:4"></i></div><div><i style="--j:0"></i><i style="--j:1"></i><i style="--j:2"></i></div><div><i style="--j:0"></i><i style="--j:1"></i><i style="--j:2"></i><i style="--j:3"></i><i style="--j:4"></i><i style="--j:5"></i></div></div></div>
+    <div class="lbx" style="left:46px;top:120px" data-step="2" data-dim="7"><small>rollouts</small><span class="lpt"><i></i><em>&minus;0.48</em></span><span class="lpt"><i></i><em>&minus;0.34</em></span><span class="lpt"><i></i><em>&minus;0.07</em></span></div>
+    <div class="retx" style="left:361px;top:127px;width:430px" data-step="2" data-dim="7">returns tokens + <b>logprobs</b></div>
+    <div class="lbx" style="left:46px;top:176px" data-step="3" data-dim="7"><small>your reward</small><span class="rws"><span class="rw zero">0</span><span class="rw win">+1</span><span class="rw zero">0</span><span class="rw win">+1</span></span></div>
+    <div class="lbx dtm" style="left:46px;top:232px" data-step="4" data-cur="7"><div class="row ac"><small>datums</small></div><span>one per rollout</span><div class="row" style="gap:6px"><u>tokens</u><u>logprobs</u><u>advantage</u></div></div>
+    <div class="callx" style="left:361px;top:237px;width:430px" data-step="4" data-dim="7"><small>training_client</small><b>.forward_backward()</b></div>
+    <div class="cbx" style="left:866px;top:230px;width:268px;height:104px;--g:#3DEBA6" data-step="4" data-dim="7"><div><small>training</small><b>Trainer</b><span>loss, gradients, update</span></div><svg width="84" height="56" viewBox="0 0 84 56" data-step="5"><path d="M4 4 V52 H80" fill="none" stroke="#8F9499" stroke-width="1.5"/><path class="lossi" d="M8 9 C 26 12, 30 38, 48 43 S 70 47, 78 48" fill="none" stroke="#3DEBA6" stroke-width="3" stroke-linecap="round"/></svg></div>
+    <div class="callx" style="left:361px;top:293px;width:430px" data-step="5" data-dim="7"><small>training_client</small><b>.optim_step()</b></div>
+    <div class="lbx" style="left:46px;top:344px" data-step="6" data-dim="7"><small>new sampler</small><span>then again</span><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#D2D4D6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.8-4.1"/><path d="M13.6 1.6v3h-3"/></svg></div>
+    <div class="callx" style="left:361px;top:349px;width:430px" data-step="6" data-dim="7"><small>training_client</small><b>.save_weights_and_get_sampling_client()</b></div>
+    <small class="wl" style="left:332px;top:387px;width:488px" data-step="6" data-dim="7">returns a sampler handle, not weights</small>
+    <div class="cbx one" style="left:866px;top:344px;width:268px;height:44px;--g:var(--line)" data-step="6" data-dim="7"><small>saved adapter</small><b style="font-size:13px;color:#fff">mill://&hellip;</b></div>
+    <small class="wl" style="left:906px;top:192px;width:130px;text-align:right" data-step="6" data-dim="7">new weights</small>
+  </div>
+  </div>
+  <div class="nsrc">One training step, read top to bottom like the loop in the notebook. The slide arrives with two empty boxes: your code on your laptop on the left, Crusoe Managed RL and its GPUs on the right, and a Tinker-compatible API between them. Every arrow that appears is one API call. 1: you hold the prompts. sampler.sample sends them, as token ids, and the sampler on Crusoe writes the rollouts. That is the inference half. 2: what comes back is the tokens of each rollout and, for every token, its log-probability at the moment it was written. That is the pi old from the loss slide. 3: scoring happens on your laptop. Your verifier gives one reward per rollout: here 0, plus 1, 0, plus 1, the same four as on the GRPO slide. The advantages are worked out here too. It is ordinary Python and there is no API call in this row. 4: you pack one datum per rollout: its tokens, its logprobs and its advantage. training_client.forward_backward sends the datums and the name of the loss. The loss itself is computed on Crusoe, by the trainer, along with the forward and backward pass. 5: training_client.optim_step is only a trigger from your laptop, carrying the Adam settings. The optimizer runs on Crusoe and the weights change there. The loss comes down over the steps. 6: training_client.save_weights_and_get_sampling_client saves the new adapter, the sampler loads it, and you get back a handle to that sampler. A handle, not weights. Then the loop starts again. Worth saying here, though it is not written on the slide: no model weights crossed the wire in either direction, and your reward code and your answers never left your laptop. What crosses is token ids, logprobs and advantages. Only the small LoRA adapter is trained and saved. The base model stays frozen. 7: everything dims except the datums box. It is the one object your code has to build, so we open it next. In the notebook each call returns a future, so the laptop only waits when it asks for the result.</div>
+</section>
+
+<!-- BRIDGE INTO THE DATUM: the datums box from the diagram moves to the middle, then one line -->
+<section class="slide">
+  <div class="bd">
+    <div class="mv" style="--tx:-362.5px;--ty:136.8px"><div class="recap">
+      <div class="lbx dtm sttc lit"><div class="row ac"><small>datums</small></div><span>one per rollout</span><div class="row" style="gap:6px"><u>tokens</u><u>logprobs</u><u>advantage</u></div></div>
+    </div></div>
+    <div class="line1 lat" style="font-size:34px;margin-top:64px">Each rollout travels to the trainer as a <span style="color:var(--accent)">datum</span>. What is inside one?</div>
+  </div>
+  <div class="nsrc">One line. The datums box arrives lit, exactly where the diagram left it, and moves to the middle. It is the only thing your code had to build, one per rollout. We said it holds the tokens, the logprobs and the advantage. The next slide opens one up, because it is the one object in the notebook that is not obvious.</div>
+</section>
+
+<!-- THE DATUM: one rollout, repacked as four rows of the same length, then shown as data -->
+<section class="slide">
+  <h2 class="t">A <span class="u">Datum</span> Is One Rollout</h2>
+  <div class="bd">
+  <div class="cv" style="height:356px">
+    <!-- the top row is the rollout the deck has followed: the prompt in yellow, then the tokens
+         the model wrote (7, 2 and the end-of-sequence token) in blue. Each click adds one piece:
+         model_input, target_tokens, what the trainer makes of those two, logprobs, advantages.
+         Every row has six entries, one fewer than the rollout has tokens. The target row slides
+         one place to the left as it arrives. The tiles of a row come in one after another.
+         The last click swaps the picture for the same four lists written as data. -->
+    <div data-step="0" data-undo="6">
+    <svg class="wires" viewBox="0 0 1152 356">
+      <path class="w lo nm" d="M148 152 H138 V300 H148 M138 226 H130" data-step="5"/>
+      <path class="w lo nm" d="M858 96 H868 V182 H858" data-step="3"/>
+    </svg>
+    <div class="dlb m" style="left:128px;top:3px;width:170px">one rollout<small>prompt + answer</small></div>
+    <span class="dk p" style="left:314px;top:0px">What</span><span class="dk p" style="left:404px;top:0px">is</span><span class="dk p" style="left:494px;top:0px">24+48</span><span class="dk p" style="left:584px;top:0px">?</span><span class="dk a" style="left:674px;top:0px">7</span><span class="dk a" style="left:764px;top:0px">2</span><span class="dk e" style="left:854px;top:0px">&lt;EOS&gt;</span>
+    <div class="dlb" style="left:128px;top:91px;width:170px" data-step="1">model_input<small>what the model reads</small></div>
+    <span class="dk p" style="left:314px;top:88px;--k:0" data-step="1">What</span><span class="dk p" style="left:404px;top:88px;--k:1" data-step="1">is</span><span class="dk p" style="left:494px;top:88px;--k:2" data-step="1">24+48</span><span class="dk p" style="left:584px;top:88px;--k:3" data-step="1">?</span><span class="dk a" style="left:674px;top:88px;--k:4" data-step="1">7</span><span class="dk a" style="left:764px;top:88px;--k:5" data-step="1">2</span>
+    <div class="dlb" style="left:128px;top:149px;width:170px" data-step="2">target_tokens<small>the token that comes next</small></div>
+    <div class="shf" data-step="2"><span class="dk p" style="left:314px;top:146px;--k:0" data-step="2">is</span><span class="dk p" style="left:404px;top:146px;--k:1" data-step="2">24+48</span><span class="dk p" style="left:494px;top:146px;--k:2" data-step="2">?</span><span class="dk a" style="left:584px;top:146px;--k:3" data-step="2">7</span><span class="dk a" style="left:674px;top:146px;--k:4" data-step="2">2</span><span class="dk e" style="left:764px;top:146px;--k:5" data-step="2">&lt;EOS&gt;</span></div>
+    <div class="dmt" style="left:868px;top:117px;color:#5CB8FF" data-step="3"><i></i><math><msub><mi>&pi;</mi><mi>&theta;</mi></msub></math><small>the trainer computes it</small></div>
+    <div class="dlb" style="left:128px;top:207px;width:170px" data-step="4">logprobs<small>from the sampler</small></div>
+    <span class="dk z" style="left:314px;top:204px;--k:0" data-step="4">0</span><span class="dk z" style="left:404px;top:204px;--k:1" data-step="4">0</span><span class="dk z" style="left:494px;top:204px;--k:2" data-step="4">0</span><span class="dk lp" style="left:584px;top:204px;--k:3" data-step="4">&minus;0.48</span><span class="dk lp" style="left:674px;top:204px;--k:4" data-step="4">&minus;0.34</span><span class="dk lp" style="left:764px;top:204px;--k:5" data-step="4">&minus;0.07</span>
+    <div class="dmt" style="left:868px;top:204px;color:#5CB8FF" data-step="4"><i></i><math><mrow><mi mathvariant="normal">log</mi><mspace width="0.22em"/><msub><mi>&pi;</mi><mtext>old</mtext></msub></mrow></math></div>
+    <div class="dlb" style="left:128px;top:265px;width:170px" data-step="5">advantages<small>one value, repeated</small></div>
+    <span class="dk z" style="left:314px;top:262px;--k:0" data-step="5">0</span><span class="dk z" style="left:404px;top:262px;--k:1" data-step="5">0</span><span class="dk z" style="left:494px;top:262px;--k:2" data-step="5">0</span><span class="dk av" style="left:584px;top:262px;--k:3" data-step="5">+0.5/N</span><span class="dk av" style="left:674px;top:262px;--k:4" data-step="5">+0.5/N</span><span class="dk av" style="left:764px;top:262px;--k:5" data-step="5">+0.5/N</span>
+    <div class="dmt" style="left:868px;top:262px;color:var(--accent)" data-step="5"><i></i><math><mrow><msub><mi>A</mi><mi>i</mi></msub><mo>/</mo><mi>N</mi></mrow></math></div>
+    <small class="lfi" style="left:20px;top:219px;width:104px" data-step="5">loss_fn_inputs</small>
+    <div class="dbrc" style="left:314px;top:320px;width:262px;border-color:var(--dim);color:var(--dim)" data-step="5">prompt: zeros, no gradient</div>
+    <div class="dbrc" style="left:584px;top:320px;width:262px;border-color:var(--accent);color:var(--accent)" data-step="5">the answer</div>
+    <div class="dbrc" style="left:890px;top:320px;width:150px;border-color:var(--muted);color:var(--muted)" data-step="5">in the loss</div>
+    </div>
+    <div class="card neo en rise djs" style="left:136px;top:14px;width:880px;height:328px;transition-delay:.3s" data-step="6">
+      <div class="band"><span>A Sample Datum</span></div>
+      <div class="cbody" style="padding:10px 26px 12px;justify-content:center">
+<pre class="jx">{
+  <span class="st">"model_input"</span>:     [ <b class="jt p">What</b>, <b class="jt p">is</b>, <b class="jt p">24+48</b>, <b class="jt p">?</b>, <b class="jt a">7</b>, <b class="jt a">2</b> ],
+  <span class="st">"loss_fn_inputs"</span>: {
+    <span class="st">"target_tokens"</span>: [ <b class="jt p">is</b>, <b class="jt p">24+48</b>, <b class="jt p">?</b>, <b class="jt a">7</b>, <b class="jt a">2</b>, <b class="jt e">&lt;EOS&gt;</b> ],
+    <span class="st">"logprobs"</span>:      [ <b class="jt z">0</b>, <b class="jt z">0</b>, <b class="jt z">0</b>, <b class="jt lp">&minus;0.48</b>, <b class="jt lp">&minus;0.34</b>, <b class="jt lp">&minus;0.07</b> ],
+    <span class="st">"advantages"</span>:    [ <b class="jt z">0</b>, <b class="jt z">0</b>, <b class="jt z">0</b>, <b class="jt av">+0.5/N</b>, <b class="jt av">+0.5/N</b>, <b class="jt av">+0.5/N</b> ]
+  }
+}</pre>
+        <small class="jnote">each token is sent as its integer id</small>
+      </div>
+    </div>
+  </div>
+  <div class="say" style="transition-delay:.9s" data-step="6">One datum per rollout. A training batch is <b>a list of them</b>.</div>
+  </div>
+  <div class="nsrc">The datum from the diagram, opened up. At the top is one rollout as we know it: the prompt in yellow, then the three tokens the model wrote: 7, 2 and the end-of-sequence token, EOS, which is the stop token from the rollout slide. A datum is four rows of numbers, all the same length. 1: model_input is what the model reads: every token except the last. 2: target_tokens is the same sequence moved one place to the left, so under each token sits the token that came next. 3: from those two rows the trainer works out pi theta. Position by position it asks its own copy of the model how likely the target is, given everything up to there. Pi theta is not in the datum. The trainer computes it. 4: logprobs are what the sampler recorded when it wrote each answer token. That is pi old, as a logarithm: minus 0.48 is the log of 0.62, the probability the 7 had on the rollout slide. This is what pi theta gets compared with: the ratio from the loss. Over the prompt the logprobs are zero, because nobody sampled the prompt. 5: advantages hold this rollout's advantage, plus 0.5, repeated on every answer token and already divided by N, the number of answer tokens in the batch. That is the one over N of the loss. Over the prompt they are zero, and a zero advantage means that position adds nothing to the loss, so no gradient comes from it. Every symbol of the loss now has a row. 6: the same four rows as data. This is the shape of what your code builds: model_input on its own, and the other three inside loss_fn_inputs. One datum per rollout, and a batch is a list of them. For questions: the words stand for integer token ids, and plus 0.5 over N is a plain number once N is known. In the SDK each list sits in a small typed wrapper, ModelInput for the tokens and TensorData for the three arrays. The tokens are illustrative: a real prompt goes through the chat template and is much longer than four tokens. A rollout whose whole group scored the same has advantage zero, and the notebook skips it.</div>
+</section>
+
+<!-- THE LOOP IN CODE: the notebook's loop cell without its comments, logging and evaluation.
+     One group of lines per click, in the order of the rows on the block diagram. -->
+<section class="slide">
+  <h2 class="t">The Training Loop, <span class="u">In Code</span></h2>
+  <div class="bd">
+    <div class="cg">
+      <div class="cr"><code><span class="kw">for</span> step <span class="kw">in</span> <span class="fn">range</span>(STEPS):</code></div>
+      <div class="cr" data-hl="1"><code><span class="cm">    # inside: sampler.sample() for every rollout, then grade() on every answer</span></code></div>
+      <div class="cr" data-hl="1"><code>    prompts, results, scores = <span class="fn">sample_and_score</span>(sampler, picked, GROUP_SIZE)</code><span class="tg l">LAPTOP</span><span class="tg c">CRUSOE</span></div>
+      <div class="cr" data-hl="2"><code>    <span class="dtv">datums</span> = <span class="fn">build_datums</span>(prompts, results, <span class="fn">group_advantages</span>(scores, GROUP_SIZE))</code><span class="tg l">LAPTOP</span><span class="tg x">CRUSOE</span></div>
+      <div style="height:10px"></div>
+      <div class="cr" data-hl="3"><code>    <span class="kw">if</span> <span class="dtv">datums</span>:</code></div>
+      <div class="cr" data-hl="3"><code>        forward_backward = training_client.<span class="fn">forward_backward</span>(<span class="dtv">datums</span>, <span class="st">"importance_sampling"</span>)</code><span class="tg x">LAPTOP</span><span class="tg c">CRUSOE</span></div>
+      <div class="cr" data-hl="4"><code>        optimizer = training_client.<span class="fn">optim_step</span>(types.<span class="fn">AdamParams</span>(</code><span class="tg x">LAPTOP</span><span class="tg c">CRUSOE</span></div>
+      <div class="cr" data-hl="4"><code>            learning_rate=LEARNING_RATE, beta1=<span class="nu">0.9</span>, beta2=<span class="nu">0.95</span>, eps=<span class="nu">1e-8</span>))</code></div>
+      <div class="cr" data-hl="4"><code>        optimizer.<span class="fn">result</span>()</code></div>
+      <div class="cr" data-hl="4"><code>        forward_backward.<span class="fn">result</span>()</code></div>
+      <div style="height:10px"></div>
+      <div class="cr" data-hl="5"><code>        sampler = training_client.<span class="fn">save_weights_and_get_sampling_client</span>()</code><span class="tg x">LAPTOP</span><span class="tg c">CRUSOE</span></div>
+    </div>
+    <div class="exp" style="margin-top:22px">
+      <div data-only="1">The sampler writes 128 rollouts on Crusoe. Your verifier scores them <b>on your laptop</b>.</div>
+      <div data-only="2">Advantages, then <b>one datum per rollout</b>. Plain Python, on your laptop.</div>
+      <div data-only="3">The datums go to the trainer. It computes <b>the loss and the gradients</b> on Crusoe.</div>
+      <div data-only="4">One Adam step updates the weights on Crusoe. The laptop only waits at <b>.result()</b>.</div>
+      <div data-only="5">The sampler loads the updated weights, <b>and the loop repeats</b>.</div>
+      <div data-only="6">Four calls go to Crusoe. <b>Everything else is your Python.</b></div>
+    </div>
+  </div>
+  <div class="nsrc">The same step as the block diagram, as the code you will see in the notebook. These are the statements of the notebook's loop cell, with its comments, logging and evaluation left out. The word datums is lit wherever it appears: built, checked, sent. The tags on the right say where each line runs, laptop on the left and Crusoe on the right, like the diagram. 1: sample_and_score is a helper in the notebook. Inside, it calls sampler.sample once per rollout, 16 problems times 8 rollouts, 128 in every step, all submitted before any result is read. Then grade, the verifier, scores every answer on the laptop. picked is this step's 16 problems. 2: group_advantages subtracts each group's average reward. build_datums packs one datum per rollout, the object from the last slide. Both are plain Python and numpy on your machine. 3: forward_backward sends the datums and the name of the loss. The trainer runs the forward pass, the loss and the backward pass on Crusoe. The call returns at once with a future. 4: optim_step sends the Adam settings and the trainer takes one step. Up to here the laptop has only handed work over. The two result lines are where it waits. 5: save_weights_and_get_sampling_client publishes the updated adapter to the sampler and returns a handle to it, so the next step samples from the new weights. 6: the takeaway. Four calls go to Crusoe: sample, forward_backward, optim_step and save_weights_and_get_sampling_client. The reward, the advantages and the datums are yours. For questions: if datums is there because a step where every group scored the same has nothing to learn from, and is skipped.</div>
+</section>
+
+<!-- AGENDA, item 5 next -->
+<section class="slide agenda" data-cur="5">
+  <div class="nsrc">Agenda. Click to tick the Crusoe Managed RL section, then switch to the notebook. Afterwards the right arrow walks the five closing slides: GitHub, the preview, Discord, these slides, then thank you.</div>
+</section>
+
+<!-- CLOSING, 1 of 5: the code. Each closing slide shows qr/<name>.png once that file exists, and
+     the address from LINKS in the script: the first part grey, the second part yellow.
+     The GitHub, Discord and LinkedIn marks are from Simple Icons 11.15.0 (CC0), drawn in white. -->
+<section class="slide">
+  <h2 class="t"><span class="u">GitHub</span></h2>
+  <div class="bd">
+    <div class="qr qbig" data-qr="github"><span>QR<br>github</span></div>
+    <div class="qrow"><svg class="qmk" viewBox="0 0 24 24" aria-label="GitHub"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg><div class="qurl" data-link="github"></div></div>
+  </div>
+  <div class="nsrc">Everything from today is in this repository. The folder is examples/training/crusoe-mill/grpo-crusoe-mill.</div>
+</section>
+
+<!-- CLOSING, 2 of 5: the preview -->
+<section class="slide">
+  <h2 class="t">Crusoe Managed RL <span class="u">Preview</span></h2>
+  <div class="bd">
+    <div class="qr qbig" data-qr="preview"><span>QR<br>preview</span></div>
+    <div class="qrow"><span class="burst" style="width:32px;height:32px;flex:0 0 auto"></span><div class="qurl" data-link="preview"></div></div>
+  </div>
+  <div class="nsrc">Crusoe Managed RL is in preview. The QR code opens the post on the Crusoe blog about it.</div>
+</section>
+
+<!-- CLOSING, 3 of 5: the community -->
+<section class="slide">
+  <h2 class="t">Stay <span class="u">Connected</span></h2>
+  <div class="bd">
+    <div class="qr qbig" data-qr="discord"><span>QR<br>discord</span></div>
+    <div class="qrow"><svg class="qmk" viewBox="0 0 24 24" aria-label="Discord"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg><div class="qurl" data-link="discord"></div></div>
+  </div>
+  <div class="nsrc">The Crusoe developer community on Discord. Questions about today go here.</div>
+</section>
+
+<!-- CLOSING, 4 of 5: this deck, on the blog -->
+<section class="slide">
+  <h2 class="t">These <span class="u">Slides</span></h2>
+  <div class="bd">
+    <div class="qr qbig" data-qr="slides"><span>QR<br>slides</span></div>
+    <div class="qrow"><div class="qurl" data-link="slides"></div></div>
+  </div>
+  <div class="nsrc">Where to get this deck. The QR code opens it in the browser, on my blog under Presentations.</div>
+</section>
+
+<!-- CLOSING, 5 of 5: thank you, with LinkedIn. It mirrors the title slide -->
+<section class="slide">
+  <div class="bd">
+    <div class="row ac" style="gap:104px">
+      <div class="col" style="align-items:flex-start">
+        <h1>Thank You</h1>
+        <div style="width:120px;height:6px;background:var(--accent);margin:34px 0 30px"></div>
+        <div class="mono" style="font-size:26px;font-weight:700">Suman Debnath</div>
+        <img src="img/crusoe-lockup-white.svg" alt="Crusoe" style="height:34px;margin-top:22px">
+      </div>
+      <div class="col ac">
+        <div class="qr qbig" data-qr="linkedin"><span>QR<br>linkedin</span></div>
+        <div class="qrow sm"><svg class="qmk" viewBox="0 0 24 24" aria-label="LinkedIn"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433c-1.144 0-2.063-.926-2.063-2.065 0-1.138.92-2.063 2.063-2.063 1.14 0 2.064.925 2.064 2.063 0 1.139-.925 2.065-2.064 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/></svg><div class="qurl" data-link="linkedin"></div></div>
+      </div>
+    </div>
+  </div>
+  <div class="nsrc">Thank you. The QR code opens my LinkedIn profile.</div>
+</section>
+
+
+<div id="nav"></div><div id="navtip"></div>
+</div><!--/stage-->
+
+<div id="nt"></div>
+<div id="hp"><div>
+<i>right</i> or <i>space</i>&nbsp;&nbsp;next build, then next slide<br>
+<i>left</i>&nbsp;&nbsp;back&nbsp;&nbsp;&nbsp;&nbsp;<i>down</i> <i>up</i>&nbsp;&nbsp;skip a whole slide<br>
+<i>numbers</i> along the bottom&nbsp;&nbsp;hover for the title, click to jump to that slide<br>
+<i>n</i>&nbsp;&nbsp;notes&nbsp;&nbsp;&nbsp;&nbsp;<i>f</i>&nbsp;&nbsp;fullscreen&nbsp;&nbsp;&nbsp;&nbsp;<i>home</i> <i>end</i>&nbsp;&nbsp;first, last&nbsp;&nbsp;&nbsp;&nbsp;<i>?</i>&nbsp;&nbsp;close
+</div></div>
+
+<script>
+(function(){
+  var S=[].slice.call(document.querySelectorAll('.slide')),
+      stage=document.getElementById('stage'),nav=document.getElementById('nav'),tip=document.getElementById('navtip'),
+      nt=document.getElementById('nt'),hp=document.getElementById('hp');
+  var i=0,k=0,st=1,playing=true,timer=null;
+
+  // the agenda is written once here and stamped into every .agenda slide
+  var AG=['The LLM Training Pipeline','Introduction To Reinforcement Learning','GRPO With RLVR','RL At Scale On Crusoe Managed RL','Demo'];
+  [].forEach.call(document.querySelectorAll('.slide.agenda'),function(s){
+    var h='<h2 class="t">Agenda</h2><div class="bd"><div class="ag">';
+    AG.forEach(function(name,n){h+='<div class="agr" data-i="'+(n+1)+'"><span class="agn"><b>'+(n+1)+'</b>'
+      +'<svg viewBox="0 0 40 40"><path d="M11 21 L18 27 L29 14" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      +'</span><span class="agl">'+name+'</span></div>';});
+    s.insertAdjacentHTML('afterbegin',h+'</div></div><i data-step="1"></i>');
+  });
+
+  // the index along the bottom: every slide's number, with a wider gap after each agenda slide
+  var D=[];
+  function ttl(s){var e=s.querySelector('h1,h2.t,.line1'),x=e?e.textContent.replace(/\s+/g,' ').trim():'';
+    return x.length>72?x.slice(0,70).replace(/\s+\S*$/,'')+'...':x;}
+  S.forEach(function(s,n){
+    var a=document.createElement('a');
+    a.className='nvd'+(n>0&&S[n-1].classList.contains('agenda')?' sp':'');
+    a.dataset.n=n;a.dataset.t=ttl(s);a.innerHTML='<i>'+(n+1)+'</i><b><u></u></b>';nav.appendChild(a);D.push(a);
+  });
+  nav.addEventListener('mouseover',function(e){var a=e.target.closest('.nvd');if(!a)return;
+    tip.textContent=a.dataset.t;tip.classList.add('on');
+    var w=tip.offsetWidth,x=a.offsetLeft+a.offsetWidth/2;
+    tip.style.left=Math.max(w/2+16,Math.min(1280-w/2-16,x))+'px';});
+  nav.addEventListener('mouseout',function(e){var r=e.relatedTarget;if(!r||!r.closest||!r.closest('.nvd'))tip.classList.remove('on');});
+
+  // "3", "2-4" and "1-2,5" are all valid specs
+  function hit(spec,n){return String(spec).split(',').some(function(p){var a=p.split('-'),lo=+a[0],hi=a.length>1?+a[1]:lo;return n>=lo&&n<=hi;});}
+  function top(spec){return Math.max.apply(null,String(spec).split(/[,-]/).map(Number));}
+  function mx(s){var m=0;[].forEach.call(s.querySelectorAll('[data-step],[data-only],[data-dim],[data-hl],[data-undo],[data-cur]'),function(e){
+    if(e.classList.contains('agenda'))return;
+    ['step','only','dim','hl','undo','cur'].forEach(function(a){if(e.dataset[a]!==undefined){var v=top(e.dataset[a]);if(v>m)m=v;}});});return m;}
+  function isAuto(){return S[i].classList.contains('auto');}
+  function nSt(){return +S[i].dataset.stations||1;}
+
+  function draw(){
+    S.forEach(function(s,n){s.classList.toggle('active',n===i);});
+    var s=S[i],f=false;
+    [].forEach.call(s.querySelectorAll('[data-step]'),function(e){
+      var on=k>=+e.dataset.step; if(e.dataset.undo!==undefined&&k>=+e.dataset.undo)on=false; e.classList.toggle('in',on);});
+    [].forEach.call(s.querySelectorAll('[data-only]'),function(e){e.style.display=hit(e.dataset.only,k)?'':'none';});
+    [].forEach.call(s.querySelectorAll('[data-dim]'),function(e){e.classList.toggle('dimmed',k>=+e.dataset.dim);});
+    [].forEach.call(s.querySelectorAll('[data-cur]'),function(e){if(!e.classList.contains('agenda'))e.classList.toggle('cur',hit(e.dataset.cur,k));});
+    [].forEach.call(s.querySelectorAll('[data-hl]'),function(e){var h=hit(e.dataset.hl,k);e.classList.toggle('hl',h);if(h)f=true;});
+    s.classList.toggle('focusing',f);
+    if(s.classList.contains('agenda')){            // arrive on the section just finished, click to tick it
+      var cur=+s.dataset.cur,eff=k>=1?cur:cur-1;
+      [].forEach.call(s.querySelectorAll('.agr'),function(r){var n=+r.dataset.i;r.classList.toggle('done',n<eff);r.classList.toggle('now',n===eff);});
+    }
+    if(isAuto()){
+      [].forEach.call(s.querySelectorAll('[data-st]'),function(e){e.classList.toggle('on',hit(e.dataset.st,st));});
+      var b=s.querySelector('.ctl button'); if(b)b.textContent=playing?'Pause':'Play';
+    }
+    var m=mx(s);                                   // the line under the current number is full on the last build
+    D.forEach(function(a,n){a.classList.toggle('seen',n<i);a.classList.toggle('here',n===i);});
+    D[i].lastChild.firstChild.style.width=(m?100*k/m:100)+'%';
+    var n=s.querySelector('.nsrc'); nt.textContent=n?n.textContent:'';
+    if(location.hash!=='#'+(i+1))history.replaceState(null,'',location.pathname+location.search+'#'+(i+1));
+  }
+  function tick(){clearInterval(timer);timer=null;
+    if(isAuto()&&playing)timer=setInterval(function(){st=st%nSt()+1;draw();},+S[i].dataset.dwell||3200);}
+  function enter(){st=1;tick();draw();}
+  function go(d){
+    if(isAuto()&&!playing){                      // paused: the arrows walk the stations
+      if(d>0&&st<nSt()){st++;draw();return;} if(d<0&&st>1){st--;draw();return;}
+    }
+    if(d>0){ if(k<mx(S[i]))k++; else if(i<S.length-1){i++;k=0;enter();return;} }
+    else   { if(k>0)k--; else if(i>0){i--;k=mx(S[i]);enter();return;} }
+    draw();
+  }
+  function hop(d){i=Math.max(0,Math.min(S.length-1,i+d));k=0;enter();}
+  function toggle(){playing=!playing;tick();draw();}
+
+  document.addEventListener('keydown',function(e){
+    if(e.metaKey||e.ctrlKey||e.altKey)return;
+    switch(e.key){
+      case 'ArrowRight':case ' ':case 'PageDown':e.preventDefault();go(1);break;
+      case 'ArrowLeft':case 'PageUp':e.preventDefault();go(-1);break;
+      case 'ArrowDown':e.preventDefault();hop(1);break;
+      case 'ArrowUp':e.preventDefault();hop(-1);break;
+      case 'Home':i=0;k=0;enter();break;
+      case 'End':i=S.length-1;k=mx(S[i]);enter();break;
+      case 'p':case 'P':if(isAuto())toggle();break;
+      case 'n':case 'N':nt.classList.toggle('on');break;
+      case 'f':case 'F':document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen();break;
+      case '?':case '/':hp.classList.toggle('on');break;
+      case 'Escape':hp.classList.remove('on');nt.classList.remove('on');break;
+    }
+  });
+  document.addEventListener('click',function(e){
+    if(e.target.closest('#hp')){hp.classList.remove('on');return;}
+    if(e.target.closest('#nt'))return;
+    var d=e.target.closest('.nvd');                 // a number in the index jumps straight to its slide
+    if(d){tip.classList.remove('on');i=+d.dataset.n;k=0;enter();return;}
+    if(e.target.closest('.ctl')){toggle();return;}
+    var c=e.target.closest('.stn');                 // click a station to jump to it
+    if(c&&isAuto()){playing=false;st=+c.dataset.n;tick();draw();return;}
+    go(e.clientX<window.innerWidth*0.2?-1:1);
+  });
+  // the addresses printed on the closing slides, each as [the grey part, the yellow part].
+  // Leave both empty and that line stays blank
+  var LINKS={github:['github.com/','crusoecloud/crusoe-developer-hub'],
+             preview:['crusoe.ai/resources/blog/','managed-rl-9b-model-beats-1t-finqa'],
+             discord:['discord.gg/','tRKs5bMyry'],
+             slides:['debnsuma.github.io/my-blog/presentations/','post-training-at-scale'],
+             linkedin:['linkedin.com/in/','suman-d']};
+  [].forEach.call(document.querySelectorAll('[data-link]'),function(e){
+    var q=LINKS[e.dataset.link]||['',''],a=document.createElement('span'),b=document.createElement('b');
+    a.textContent=q[0];b.textContent=q[1];e.textContent='';e.appendChild(a);e.appendChild(b);});
+  [].forEach.call(document.querySelectorAll('[data-qr]'),function(b){
+    var g=new Image();
+    g.onload=function(){b.style.backgroundImage='url("qr/'+b.dataset.qr+'.png")';b.classList.add('filled');};
+    g.src='qr/'+b.dataset.qr+'.png';
+  });
+  function fit(){var z=Math.min(window.innerWidth/1280,window.innerHeight/720);
+    stage.style.transform='translate(-50%,-50%) scale('+z+')';}
+  window.addEventListener('resize',fit);fit();
+
+  var h=parseInt((location.hash||'').slice(1),10);
+  if(!isNaN(h)&&h>=1&&h<=S.length)i=h-1;
+  // ?k=99 opens a slide on its last build, ?st=3 freezes a looping picture on station 3
+  var q=new URLSearchParams(location.search);
+  if(q.has('k'))k=Math.min(+q.get('k'),mx(S[i]));
+  enter();
+  if(q.has('st')){playing=false;st=+q.get('st');tick();draw();}
+})();
+</script>
+</body>
+</html>
