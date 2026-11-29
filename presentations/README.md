@@ -10,6 +10,7 @@ Every presentation is a folder here, and the page at
    self-contained HTML file needs nothing else.
 3. Add `thumbnail.png`, a 960 x 540 picture of the first slide.
 4. Add an entry to `presentations.yml`: title, path, image, date and a one-line description.
+   Keep the description to what the talk is about: no event name and no slide count.
 5. From the top of the repository, run `quarto render`, then commit and push.
 
 The deck is then online at `https://debnsuma.github.io/my-blog/presentations/my-new-talk/`.

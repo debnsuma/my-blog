@@ -12,8 +12,6 @@ listing:
   filter-ui: false
 ---
 
-Slides from my talks. Each deck opens in the browser. Use the arrow keys, the space bar or a click to move through it.
-
 ::: {#decks}
 :::
 

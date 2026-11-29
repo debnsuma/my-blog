@@ -4,7 +4,7 @@
     "href": "presentations/index.html",
     "title": "Presentations",
     "section": "",
-    "text": "Slides from my talks. Each deck opens in the browser. Use the arrow keys, the space bar or a click to move through it.\n\n\n\n\n\n\n\n\n\n\nPost-Training At Scale: Engineering The RL Loop For LLMs\n\n\nAI Dev. How reinforcement learning post-trains a reasoning LLM: rollouts, rewards and GRPO, then running the loop as a managed service. 30 slides.\n\n\n\nNovember 2026\n\n\n\n\n\n\n\n\n\n\n\n\n\nPhysical AI Workload: A Typical VLA Fine-Tuning Pipeline\n\n\nThe AI infrastructure stack, what a vision-language-action model is, and what fine-tuning one asks of compute, storage and Kubernetes. 22 slides.\n\n\n\nOctober 2026\n\n\n\n\n\n\nNo matching items"
+    "text": "Post-Training At Scale: Engineering The RL Loop For LLMs\n\n\nHow reinforcement learning post-trains a reasoning LLM: rollouts, rewards and GRPO, then running the loop as a managed service.\n\n\n\nNovember 2026\n\n\n\n\n\n\n\n\n\n\n\n\n\nPhysical AI Workload: A Typical VLA Fine-Tuning Pipeline\n\n\nThe AI infrastructure stack, what a vision-language-action model is, and what fine-tuning one asks of compute, storage and Kubernetes.\n\n\n\nOctober 2026\n\n\n\n\n\n\nNo matching items"
   },
   {
     "objectID": "index.html",
