@@ -3,3 +3,4 @@
 
 posts/distributed-training-from-scratch/assets/_ref/
 posts/distributed-training-from-scratch/assets/_ref/** */
+.DS_Store
