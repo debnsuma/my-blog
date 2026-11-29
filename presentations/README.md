@@ -15,6 +15,13 @@ Every presentation is a folder here, and the page at
 
 The deck is then online at `https://debnsuma.github.io/my-blog/presentations/my-new-talk/`.
 
+## Changing a picture later
+
+Browsers keep a copy of each card picture. If you replace a `thumbnail.png`, also change its
+entry in `presentations.yml` so the address is new, by adding or raising a version number:
+`image: my-new-talk/thumbnail.png?v=2`. The file keeps its name. Without this, people who
+visited before keep seeing the old picture.
+
 ## How it is wired
 
 - `index.qmd` is the Presentations page. It builds its cards from `presentations.yml`.

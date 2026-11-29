@@ -4,7 +4,7 @@
 
 - title: "Post-Training At Scale: Engineering The RL Loop For LLMs"
   path: post-training-at-scale/index.html
-  image: post-training-at-scale/thumbnail.png
+  image: post-training-at-scale/thumbnail.png?v=2
   date: 2026-11-30
   description: "How reinforcement learning post-trains a reasoning LLM: rollouts, rewards and GRPO, then running the loop as a managed service."
 
