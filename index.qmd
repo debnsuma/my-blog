@@ -1,5 +1,5 @@
 ---
-title: "My Blog"
+title: "Blog"
 listing:
   - id: posts
     contents:

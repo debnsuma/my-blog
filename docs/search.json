@@ -9,7 +9,7 @@
   {
     "objectID": "index.html",
     "href": "index.html",
-    "title": "My Blog",
+    "title": "Blog",
     "section": "",
     "text": "Fine-Tuning from First Principles: LoRA, QLoRA, and Serverless Fine-Tuning on Crusoe\n\n\nA ground-up journey into fine-tuning LLMs, where we build quantization and LoRA from scratch in plain PyTorch, combine them into QLoRA, and finally fine-tune Qwen3-8B into a PII redaction engine that outperforms a 70B model, using Crusoe’s Serverless Fine-Tuning.\n\n\n\n\n\nJul 30, 2026\n\n\nSuman Debnath\n\n\n\n\n\n\n\n\n\n\n\n\nInside FSDP with PyTorch and Ray: Scaling Model Training with Fully Sharded Data Parallel\n\n\nA deep dive into FSDP internals with visual walkthroughs, hands-on implementation with Ray, PyTorch and DeepSpeed, and finally training a fine-tuned voice cloning model using 1.7B parameter Qwen3-TTS to clone your own voice.\n\n\n\n\n\nFeb 6, 2026\n\n\nSuman Debnath\n\n\n\n\n\n\n\n\n\n\n\n\nFrom Single GPU to Clusters: A Practical Journey into Distributed Training with PyTorch and Ray\n\n\nIn this blog, we’ll explore distributed training together, breaking down the core concepts and hands-on techniques for scaling deep learning models across multiple GPUs and machines using PyTorch and Ray.\n\n\n\n\n\nNov 30, 2025\n\n\nSuman Debnath\n\n\n\n\n\nNo matching items"
   },

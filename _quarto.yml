@@ -6,9 +6,9 @@ project:
     - "!presentations/*/README.md"
 
 website:
-  description: "A blog built with Quarto"
+  description: "Writing and talks on AI infrastructure and model training."
   site-url: https://debnsuma.github.io/my-blog
-  title: "My Blog"
+  title: "Suman Debnath"
   open-graph: true
   twitter-card: true
   navbar:
