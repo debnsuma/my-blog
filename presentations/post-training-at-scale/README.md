@@ -62,18 +62,20 @@ reordering slides needs no change to the index.
 | 18 | Agenda | 1 click ticks topic 3 |
 | 19 | Every RL Step Is Two Workloads | 4 builds: the step as a loop, then inference and training are named |
 | 20 | Two Workloads, Two Stacks | 4 builds: inference engines, training engines, the glue between them, then build or use a managed service |
-| 21 | GRPO On Crusoe Managed RL | 7 builds: arrives as two empty boxes, laptop on the left, Crusoe on the right. Then one training step, one API call per row. The last click dims everything except the datums box |
-| 22 | Breaker: the datums box moves to the middle, then one question | static, plays once on arrival |
-| 23 | A Datum Is One Rollout | 6 builds: one rollout on top, then model_input, target_tokens, what the trainer makes of them, logprobs, advantages, and last the same four lists as a sample datum |
-| 24 | The Training Loop, In Code | 6 builds: the notebook's loop, one group of lines lit per click with one sentence under it |
-| 25 | Agenda | 1 click ticks topic 4 and lands on Demo |
-| 26 | GitHub | static: QR code, the GitHub mark and the address |
-| 27 | Crusoe Managed RL Preview | static: QR code and the address of the blog post |
-| 28 | Stay Connected | static: QR code, the Discord mark and the address |
-| 29 | These Slides | static: QR code and the address of this deck online |
-| 30 | Thank You | static: mirrors the title slide, with the LinkedIn QR code, mark and address |
+| 21 | Crusoe Cloud: The Full AI Stack | 6 builds: arrives as two empty frames. Then the AI cloud platform, open models, inference, LLMOps, post-training. The last click dims everything except Managed RL |
+| 22 | GRPO On Crusoe Managed RL | 7 builds: arrives as two empty boxes, laptop on the left, Crusoe on the right. Then one training step, one API call per row. The last click dims everything except the datums box |
+| 23 | Breaker: the datums box moves to the middle, then one question | static, plays once on arrival |
+| 24 | One Prompt, Four Rollouts, Four Datums | 4 builds: the prompt as tokens, then four rollouts with their logprobs from the sampler, rewards and advantages from your code, one datum each. The last click dims everything except rollout 2 |
+| 25 | A Datum Is One Rollout | 6 builds: rollout 2 on top, one tile per token as the Qwen tokenizer splits "24+48=" (every digit is its own token), then model_input, target_tokens, what the trainer makes of them, logprobs, advantages, and last the same four lists as a sample datum |
+| 26 | The Training Loop, In Code | 6 builds: the notebook's loop, one group of lines lit per click with one sentence under it |
+| 27 | Agenda | 1 click ticks topic 4 and lands on Demo |
+| 28 | GitHub | static: QR code, the GitHub mark and the address |
+| 29 | Crusoe Managed RL Preview | static: QR code and the address of the blog post |
+| 30 | Stay Connected | static: QR code, the Discord mark and the address |
+| 31 | These Slides | static: QR code and the address of this deck online |
+| 32 | Thank You | static: mirrors the title slide, with the LinkedIn QR code, mark and address |
 
-Slides 3 to 24 share one visual language. Each block has its own colour (grey start,
+Slides 3 to 26 share one visual language. Each block has its own colour (grey start,
 cyan pretraining, green post-training, orange inference-time scaling, yellow RL, violet
 distillation), only the block being talked about glows, and the prompt is always a yellow
 card. Slides 4, 10, 14 and 22 are breakers: one line that says what comes next. Slide 10 opens with
